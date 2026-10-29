@@ -15,6 +15,12 @@ const ResourceSchema = new mongoose.Schema({
   url: { type: String, default: '' },
 });
 
+const VideoMarkerSchema = new mongoose.Schema({
+  time: { type: Number, required: true }, // timestamp in seconds
+  label: { type: String, required: true }, // e.g. "What are props?"
+  description: { type: String, default: '' },
+});
+
 const LessonSchema = new mongoose.Schema(
   {
     lessonId: {
@@ -43,9 +49,26 @@ const LessonSchema = new mongoose.Schema(
     },
     sections: [NoteSectionSchema],
     resources: [ResourceSchema],
-    videoUrl: {
-      type: String,
-      default: '',
+    // Enterprise Video Metadata (Cloudinary / S3 / CDN stream)
+    video: {
+      url: {
+        type: String,
+        default: 'https://res.cloudinary.com/devcraft-cdn/video/upload/v1/react-components-props.mp4',
+      },
+      durationSeconds: {
+        type: Number,
+        default: 480,
+      },
+      provider: {
+        type: String,
+        enum: ['cloudinary', 's3', 'youtube', 'vimeo', 'cdn'],
+        default: 'cloudinary',
+      },
+      thumbnailUrl: {
+        type: String,
+        default: 'https://images.unsplash.com/photo-1633356122544-f134324a6cee?q=80&w=600&auto=format&fit=crop',
+      },
+      markers: [VideoMarkerSchema],
     },
   },
   {

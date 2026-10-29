@@ -1,0 +1,176 @@
+{
+  "info": {
+    "name": "DevCraft Theory Dojo API",
+    "description": "Collection of all REST API endpoints for Module 01 (Theory Dojo)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/health",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "health"
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Get All Courses",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/courses",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "courses"
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Get Course Lessons",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/lessons?courseId=react-fundamentals",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "lessons"
+          ],
+          "query": [
+            {
+              "key": "courseId",
+              "value": "react-fundamentals"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "4. Get Single Lesson Details",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/lessons/4",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "lessons",
+            "4"
+          ]
+        }
+      }
+    },
+    {
+      "name": "5. Get Code Puzzles",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/puzzles?courseId=react-fundamentals",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "puzzles"
+          ],
+          "query": [
+            {
+              "key": "courseId",
+              "value": "react-fundamentals"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "6. Verify Puzzle Answer (+XP)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"answer\": \"props\",\n  \"userEmail\": \"kaushalya@devcraft.io\"\n}"
+        },
+        "url": {
+          "raw": "http://localhost:5001/api/puzzles/1/verify",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "puzzles",
+            "1",
+            "verify"
+          ]
+        }
+      }
+    },
+    {
+      "name": "7. Get User Progress",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5001/api/progress?userEmail=kaushalya@devcraft.io&courseId=react-fundamentals",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "5001",
+          "path": [
+            "api",
+            "progress"
+          ],
+          "query": [
+            {
+              "key": "userEmail",
+              "value": "kaushalya@devcraft.io"
+            },
+            {
+              "key": "courseId",
+              "value": "react-fundamentals"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
