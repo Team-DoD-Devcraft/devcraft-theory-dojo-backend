@@ -5,6 +5,7 @@ const rateLimit = require('express-rate-limit');
 const morgan = require('morgan');
 const errorHandler = require('./middleware/errorHandler');
 
+const authRoutes = require('./routes/authRoutes');
 const courseRoutes = require('./routes/courseRoutes');
 const lessonRoutes = require('./routes/lessonRoutes');
 const puzzleRoutes = require('./routes/puzzleRoutes');
@@ -15,10 +16,10 @@ const app = express();
 // 1. Security Headers via Helmet
 app.use(helmet());
 
-// 2. Global Rate Limiter (Prevents DDoS and API abuse)
+// 2. Global Rate Limiter
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes window
-  max: 200, // Limit each IP to 200 requests per window
+  windowMs: 15 * 60 * 1000,
+  max: 300,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -29,9 +30,15 @@ const limiter = rateLimit({
 app.use('/api', limiter);
 
 // 3. CORS Configuration
+const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
 app.use(
   cors({
-    origin: '*', // Allows local frontend apps in dev/staging
+    origin: (origin, cb) => {
+      if (!origin || origin === allowedOrigin || origin.startsWith('http://localhost:')) {
+        return cb(null, true);
+      }
+      return cb(new Error('Not allowed by CORS'));
+    },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
@@ -46,12 +53,12 @@ if (process.env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
 }
 
-// 6. Enterprise Health & Telemetry Endpoint
+// 6. Health & Telemetry Endpoint
 app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'online',
     service: 'devcraft-theory-dojo-backend',
-    version: '1.0.0',
+    version: '1.1.0',
     environment: process.env.NODE_ENV || 'development',
     uptime: `${Math.floor(process.uptime())} seconds`,
     memoryUsage: `${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)} MB`,
@@ -60,6 +67,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // 7. Core Domain Routes
+app.use('/api/auth', authRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/lessons', lessonRoutes);
 app.use('/api/puzzles', puzzleRoutes);

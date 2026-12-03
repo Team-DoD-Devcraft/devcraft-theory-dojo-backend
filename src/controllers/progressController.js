@@ -1,57 +1,144 @@
-const Progress = require('../models/Progress');
+const Lesson = require('../models/Lesson');
+const Course = require('../models/Course');
+const PuzzleAttempt = require('../models/PuzzleAttempt');
+const { getOrCreateProgress, applyDailyActivity, defaultWeek } = require('../utils/progressHelper');
 
-// @desc    Get user progress for course
-// @route   GET /api/progress?userEmail=...&courseId=...
+function formatAttemptDate(dateVal) {
+  const d = dateVal ? new Date(dateVal) : new Date();
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// @desc    Get authenticated user progress, attempt history, and stats
+// @route   GET /api/progress?courseId=react-fundamentals
 exports.getUserProgress = async (req, res, next) => {
   try {
-    const userEmail = (req.query.userEmail || 'kaushalya@devcraft.io').toLowerCase();
-    const courseId = req.query.courseId || 'react-fundamentals';
+    const authEmail = req.user.email;
+    const requestedEmail = req.query.userEmail ? String(req.query.userEmail).trim().toLowerCase() : null;
 
-    let progress = await Progress.findOne({ userEmail, courseId });
-    if (!progress) {
-      // Create initial progress if it doesn't exist
-      progress = await Progress.create({
-        userEmail,
-        courseId,
-        completedLessons: [1, 2, 3],
-        currentLessonId: 4,
-        streakDays: 5,
-        totalXp: 180,
-        solvedPuzzles: [1, 2, 3],
+    if (requestedEmail && requestedEmail !== authEmail) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: cannot access another learner progress',
       });
     }
 
-    res.status(200).json({
+    const courseId = req.query.courseId || 'react-fundamentals';
+    const progress = await getOrCreateProgress(authEmail, courseId);
+
+    const [courseDoc, lessonDocs, attempts] = await Promise.all([
+      Course.findOne({ courseId }),
+      Lesson.find({ courseId }).sort({ order: 1 }),
+      PuzzleAttempt.find({ userEmail: authEmail, courseId }).sort({ createdAt: -1 }),
+    ]);
+
+    const lessonMap = new Map(lessonDocs.map((l) => [l.lessonId, l]));
+    const attemptsByLesson = new Map();
+
+    for (const att of attempts) {
+      if (!attemptsByLesson.has(att.lessonId)) {
+        attemptsByLesson.set(att.lessonId, []);
+      }
+      attemptsByLesson.get(att.lessonId).push({
+        attempt: att.attempt,
+        date: formatAttemptDate(att.createdAt),
+        score: att.score,
+        total: att.total,
+      });
+    }
+
+    const progressLessons = Array.from(attemptsByLesson.entries()).map(([lId, attList]) => {
+      const lDoc = lessonMap.get(lId);
+      return {
+        id: String(lId),
+        title: lDoc?.title || `Lesson ${lId}`,
+        course: courseDoc?.title || 'Course',
+        glyph: lDoc?.glyph || '</>',
+        tone: lDoc?.tone || 'primary',
+        attempts: attList,
+      };
+    });
+
+    // Dynamic insight from latest multi-attempt lesson
+    let insight = null;
+    for (const pl of progressLessons) {
+      if (pl.attempts.length >= 2) {
+        const latest = pl.attempts[0];
+        const prev = pl.attempts[1];
+        insight = {
+          lesson: pl.title,
+          message:
+            latest.score >= prev.score
+              ? `improved from ${prev.score}/${prev.total} to ${latest.score}/${latest.total}. Keep going!`
+              : `latest score ${latest.score}/${latest.total}. Review missed concepts to improve!`,
+        };
+        break;
+      }
+    }
+
+    return res.status(200).json({
       success: true,
-      data: progress,
+      data: {
+        userEmail: authEmail,
+        courseId,
+        completedLessons: progress.completedLessons || [],
+        currentLessonId: progress.currentLessonId || 1,
+        totalXp: progress.totalXp || 0,
+        solvedPuzzles: progress.solvedPuzzles || [],
+        stats: {
+          lessonsCompleted: (progress.completedLessons || []).length,
+          streakDays: progress.streakDays || 0,
+          week: progress.weeklyActivity?.length === 7 ? progress.weeklyActivity : defaultWeek(),
+        },
+        insight,
+        lessons: progressLessons,
+      },
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-// @desc    Mark a lesson as completed
+// @desc    Mark a lesson as completed (idempotent, no duplicate XP)
 // @route   POST /api/progress/complete-lesson
 exports.completeLesson = async (req, res, next) => {
   try {
-    const { lessonId, userEmail = 'kaushalya@devcraft.io', courseId = 'react-fundamentals' } = req.body;
+    const authEmail = req.user.email;
+    const { lessonId, courseId = 'react-fundamentals' } = req.body || {};
+    const parsedLessonId = Number(lessonId);
 
-    const progress = await Progress.findOneAndUpdate(
-      { userEmail: userEmail.toLowerCase(), courseId },
-      {
-        $addToSet: { completedLessons: Number(lessonId) },
-        $set: { currentLessonId: Number(lessonId) + 1 },
-        $inc: { totalXp: 50 },
-      },
-      { upsert: true, new: true }
-    );
+    if (!Number.isInteger(parsedLessonId) || parsedLessonId < 1) {
+      return res.status(400).json({ success: false, message: 'Valid lessonId is required' });
+    }
 
-    res.status(200).json({
+    const lessonExists = await Lesson.exists({ lessonId: parsedLessonId, courseId });
+    if (!lessonExists) {
+      return res.status(404).json({ success: false, message: 'Lesson not found' });
+    }
+
+    const progress = await getOrCreateProgress(authEmail, courseId);
+    const completedSet = new Set(progress.completedLessons || []);
+    let xpAwarded = 0;
+
+    if (!completedSet.has(parsedLessonId)) {
+      completedSet.add(parsedLessonId);
+      xpAwarded = 50;
+      progress.totalXp = (progress.totalXp || 0) + xpAwarded;
+    }
+
+    progress.completedLessons = Array.from(completedSet);
+    if (parsedLessonId >= (progress.currentLessonId || 1)) {
+      progress.currentLessonId = parsedLessonId + 1;
+    }
+    applyDailyActivity(progress);
+    await progress.save();
+
+    return res.status(200).json({
       success: true,
       message: 'Lesson completed successfully',
+      xpAwarded,
       data: progress,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };

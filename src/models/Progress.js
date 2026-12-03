@@ -1,12 +1,12 @@
 const mongoose = require('mongoose');
 
-const PuzzleSubmissionSchema = new mongoose.Schema({
-  puzzleId: { type: Number, required: true },
-  submittedAnswer: { type: String, required: true },
-  isCorrect: { type: Boolean, required: true },
-  attemptCount: { type: Number, default: 1 },
-  submittedAt: { type: Date, default: Date.now },
-});
+const WeekActivitySchema = new mongoose.Schema(
+  {
+    day: { type: String, required: true },
+    active: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
 
 const ProgressSchema = new mongoose.Schema(
   {
@@ -15,7 +15,6 @@ const ProgressSchema = new mongoose.Schema(
       required: true,
       trim: true,
       lowercase: true,
-      default: 'kaushalya@devcraft.io',
     },
     courseId: {
       type: String,
@@ -33,7 +32,7 @@ const ProgressSchema = new mongoose.Schema(
     },
     streakDays: {
       type: Number,
-      default: 1,
+      default: 0,
     },
     totalXp: {
       type: Number,
@@ -44,7 +43,22 @@ const ProgressSchema = new mongoose.Schema(
         type: Number,
       },
     ],
-    submissions: [PuzzleSubmissionSchema],
+    weeklyActivity: {
+      type: [WeekActivitySchema],
+      default: () => [
+        { day: 'M', active: false },
+        { day: 'T', active: false },
+        { day: 'W', active: false },
+        { day: 'T', active: false },
+        { day: 'F', active: false },
+        { day: 'S', active: false },
+        { day: 'S', active: false },
+      ],
+    },
+    lastActiveDate: {
+      type: String,
+      default: '',
+    },
   },
   {
     timestamps: true,

@@ -11,14 +11,24 @@ const NoteSectionSchema = new mongoose.Schema({
 const ResourceSchema = new mongoose.Schema({
   resourceId: { type: String, required: true },
   label: { type: String, required: true },
-  kind: { type: String, enum: ['code', 'transcript', 'slides', 'link'], default: 'code' },
+  kind: { type: String, enum: ['code', 'transcript'], default: 'code' },
   url: { type: String, default: '' },
 });
 
 const VideoMarkerSchema = new mongoose.Schema({
-  time: { type: Number, required: true }, // timestamp in seconds
-  label: { type: String, required: true }, // e.g. "What are props?"
+  sec: { type: Number, required: true },
+  label: { type: String, required: true },
   description: { type: String, default: '' },
+  checkpoint: { type: Boolean, default: false },
+});
+
+const CheckpointQuestionSchema = new mongoose.Schema({
+  sec: { type: Number, required: true },
+  prompt: { type: String, required: true },
+  label: { type: String, default: '' },
+  code: { type: String, required: true },
+  answers: [{ type: String, required: true }],
+  explanation: { type: String, default: '' },
 });
 
 const LessonSchema = new mongoose.Schema(
@@ -38,6 +48,11 @@ const LessonSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    level: {
+      type: String,
+      enum: ['Beginner', 'Intermediate', 'Advanced'],
+      default: 'Beginner',
+    },
     minutes: {
       type: Number,
       required: true,
@@ -47,33 +62,66 @@ const LessonSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    glyph: {
+      type: String,
+      default: '</>',
+    },
+    tone: {
+      type: String,
+      enum: ['primary', 'tip', 'violet', 'success'],
+      default: 'primary',
+    },
     sections: [NoteSectionSchema],
+    keyTakeaway: {
+      type: String,
+      default: '',
+    },
+    learningOutcomes: [{ type: String }],
     resources: [ResourceSchema],
-    // Enterprise Video Metadata (Cloudinary / S3 / CDN stream)
     video: {
+      title: {
+        type: String,
+        default: '',
+      },
       url: {
         type: String,
-        default: 'https://res.cloudinary.com/devcraft-cdn/video/upload/v1/react-components-props.mp4',
+        default: '',
       },
       durationSeconds: {
         type: Number,
-        default: 480,
+        default: 0,
       },
+      startSec: {
+        type: Number,
+        default: 0,
+      },
+      caption: {
+        type: String,
+        default: '',
+      },
+      code: {
+        type: String,
+        default: '',
+      },
+      captions: [{ type: String }],
       provider: {
         type: String,
         enum: ['cloudinary', 's3', 'youtube', 'vimeo', 'cdn'],
-        default: 'cloudinary',
+        default: 'cdn',
       },
       thumbnailUrl: {
         type: String,
-        default: 'https://images.unsplash.com/photo-1633356122544-f134324a6cee?q=80&w=600&auto=format&fit=crop',
+        default: '',
       },
       markers: [VideoMarkerSchema],
+      checkpoints: [CheckpointQuestionSchema],
     },
   },
   {
     timestamps: true,
   }
 );
+
+LessonSchema.index({ courseId: 1, order: 1 });
 
 module.exports = mongoose.model('Lesson', LessonSchema);

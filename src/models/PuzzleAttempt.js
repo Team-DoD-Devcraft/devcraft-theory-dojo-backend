@@ -1,0 +1,63 @@
+const mongoose = require('mongoose');
+
+const QuestionReviewSchema = new mongoose.Schema(
+  {
+    puzzleId: { type: Number, required: true },
+    topic: { type: String, default: '' },
+    userAnswer: { type: String, default: '' },
+    correctAnswer: { type: String, default: '' },
+    explanation: { type: String, default: '' },
+    isCorrect: { type: Boolean, required: true },
+  },
+  { _id: false }
+);
+
+const PuzzleAttemptSchema = new mongoose.Schema(
+  {
+    userEmail: {
+      type: String,
+      required: true,
+      trim: true,
+      lowercase: true,
+    },
+    courseId: {
+      type: String,
+      required: true,
+      default: 'react-fundamentals',
+    },
+    lessonId: {
+      type: Number,
+      required: true,
+    },
+    attempt: {
+      type: Number,
+      required: true,
+      default: 1,
+    },
+    score: {
+      type: Number,
+      required: true,
+    },
+    total: {
+      type: Number,
+      required: true,
+    },
+    passed: {
+      type: Boolean,
+      required: true,
+    },
+    xpAwarded: {
+      type: Number,
+      default: 0,
+    },
+    missedTopics: [{ type: String }],
+    results: [QuestionReviewSchema],
+  },
+  {
+    timestamps: true,
+  }
+);
+
+PuzzleAttemptSchema.index({ userEmail: 1, courseId: 1, lessonId: 1, createdAt: -1 });
+
+module.exports = mongoose.model('PuzzleAttempt', PuzzleAttemptSchema);
