@@ -1,0 +1,14 @@
+# Default owners for Theory Dojo microservice
+# Once @Team-DoD-Devcraft/backend-team and @Team-DoD-Devcraft/platform-team are created,
+# replace or extend individual handles with the corresponding team handles.
+* @kaushalyawijesiri0-lang
+
+# Auth, security & data integrity paths require careful review
+/src/middleware/ @kaushalyawijesiri0-lang
+/src/utils/jwt.js @kaushalyawijesiri0-lang
+/src/services/progressService.js @kaushalyawijesiri0-lang
+/src/models/ @kaushalyawijesiri0-lang
+
+# CI/CD & Docker infrastructure
+/.github/ @kaushalyawijesiri0-lang
+/Dockerfile @kaushalyawijesiri0-lang
