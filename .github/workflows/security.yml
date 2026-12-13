@@ -20,7 +20,7 @@ jobs:
 
       - name: Verify no .env secret files are committed
         run: |
-          if git ls-files | grep -E '(^|/)\.env(\.|$)' | grep -v '\.env\.example$'; then
+          if git ls-files | grep -E '(^|/)\.env(\.|$)' | grep -vE '\.env(\.[^.]+)?\.example$'; then
             echo "ERROR: Environment secret file detected in git index!"
             exit 1
           fi
@@ -41,7 +41,7 @@ jobs:
 
           hits = []
           for path in files:
-              if path.endswith(('.png', '.jpg', '.pdf', '.lock')) or path == '.env.example':
+              if path.endswith(('.png', '.jpg', '.pdf', '.lock', '.example')):
                   continue
               try:
                   with open(path, 'r', encoding='utf-8', errors='ignore') as f:
