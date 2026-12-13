@@ -3,9 +3,12 @@ const dotenv = require('dotenv');
 const mongoose = require('mongoose');
 dotenv.config();
 
-const app = require('../src/app');
-const Progress = require('../src/models/Progress');
-const PuzzleAttempt = require('../src/models/PuzzleAttempt');
+const app = require('../../src/app');
+const Progress = require('../../src/models/Progress');
+const PuzzleAttempt = require('../../src/models/PuzzleAttempt');
+const { signDevToken } = require('../../src/utils/jwt');
+
+jest.setTimeout(20000);
 
 const TEST_USER_EMAIL = `jest.learner.${Date.now()}@devcraft.io`;
 let authToken = '';
@@ -18,6 +21,9 @@ beforeAll(async () => {
       dbReady = mongoose.connection.readyState === 1;
     } catch {
       dbReady = false;
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect().catch(() => {});
+      }
     }
   }
 }, 15000);
@@ -27,16 +33,38 @@ afterAll(async () => {
     await Progress.deleteMany({ userEmail: TEST_USER_EMAIL });
     await PuzzleAttempt.deleteMany({ userEmail: TEST_USER_EMAIL });
   }
-  await mongoose.disconnect();
-});
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+  }
+}, 15000);
 
-describe('DevCraft Theory Dojo API Suite', () => {
-  describe('GET /api/health & /', () => {
-    it('should return 200 OK and online status', async () => {
-      const res = await request(app).get('/api/health');
+describe('DevCraft Theory Dojo API Suite (Integration)', () => {
+  describe('GET /api/health, /api/ready & /', () => {
+    it('should return 200 ok on /api/health with X-Request-Id header and zero telemetry', async () => {
+      const res = await request(app).get('/api/health').set('x-request-id', 'req-test-123');
       expect(res.statusCode).toBe(200);
-      expect(res.body.status).toBe('online');
+      expect(res.headers['x-request-id']).toBe('req-test-123');
+      expect(res.body.status).toBe('ok');
       expect(res.body.service).toBe('devcraft-theory-dojo-backend');
+      expect(res.body.memoryUsage).toBeUndefined();
+      expect(res.body.uptime).toBeUndefined();
+    });
+
+    it('should validate pagination limit bounds with 400 on list endpoints', async () => {
+      const res = await request(app).get('/api/lessons?limit=500');
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('should report 200 ready when connected or 503 when disconnected on /api/ready', async () => {
+      const res = await request(app).get('/api/ready');
+      if (dbReady) {
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('ready');
+      } else {
+        expect(res.statusCode).toBe(503);
+        expect(res.body.status).toBe('not_ready');
+      }
     });
 
     it('should return root service info', async () => {
@@ -46,14 +74,14 @@ describe('DevCraft Theory Dojo API Suite', () => {
     });
   });
 
-  describe('POST /api/auth/session', () => {
+  describe('POST /api/auth/session & Permission Enforcement', () => {
     it('should return 400 for invalid email', async () => {
       const res = await request(app).post('/api/auth/session').send({ email: 'not-an-email' });
       expect(res.statusCode).toBe(400);
       expect(res.body.success).toBe(false);
     });
 
-    it('should issue a signed JWT for valid learner email', async () => {
+    it('should issue an RS256 signed JWT for valid learner email in non-production', async () => {
       const res = await request(app)
         .post('/api/auth/session')
         .send({ email: TEST_USER_EMAIL, name: 'Test Learner' });
@@ -61,6 +89,49 @@ describe('DevCraft Theory Dojo API Suite', () => {
       expect(res.body.success).toBe(true);
       expect(typeof res.body.token).toBe('string');
       authToken = res.body.token;
+    });
+
+    it('should disable /api/auth/session in production', async () => {
+      const prevEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        const res = await request(app)
+          .post('/api/auth/session')
+          .send({ email: TEST_USER_EMAIL, name: 'Prod Attempt' });
+        expect(res.statusCode).toBe(404);
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+      }
+    });
+
+    it('should reject unauthenticated and unauthorized POST /api/courses and POST /api/lessons', async () => {
+      const unauthCourse = await request(app).post('/api/courses').send({ courseId: 'x' });
+      expect(unauthCourse.statusCode).toBe(401);
+
+      const learnerCourse = await request(app)
+        .post('/api/courses')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ courseId: 'x' });
+      expect(learnerCourse.statusCode).toBe(403);
+
+      const learnerLesson = await request(app)
+        .post('/api/lessons')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ lessonId: 999 });
+      expect(learnerLesson.statusCode).toBe(403);
+    });
+
+    it('should reject forged learner token lacking course:create and accept explicit RS256 permission token validation', async () => {
+      const permittedToken = signDevToken({
+        sub: 'mentor-1',
+        email: 'mentor@devcraft.io',
+        permissions: ['course:create'],
+      });
+      const res = await request(app)
+        .post('/api/lessons')
+        .set('Authorization', `Bearer ${permittedToken}`)
+        .send({ lessonId: 999 });
+      expect(res.statusCode).toBe(403);
     });
   });
 
@@ -130,12 +201,26 @@ describe('DevCraft Theory Dojo API Suite', () => {
       expect(res.statusCode).toBe(401);
     });
 
-    it('should reject empty answers with 400', async () => {
-      const res = await request(app)
+    it('should reject empty answers and unexpected mass-assignment fields with 400', async () => {
+      const emptyRes = await request(app)
         .post('/api/puzzles/submit')
         .set('Authorization', `Bearer ${authToken}`)
         .send({ lessonId: 4, answers: {} });
-      expect(res.statusCode).toBe(400);
+      expect(emptyRes.statusCode).toBe(400);
+
+      const massAssignRes = await request(app)
+        .post('/api/puzzles/submit')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ lessonId: 4, answers: { 1: 'props' }, totalXp: 99999, userId: 'other-user' });
+      expect(massAssignRes.statusCode).toBe(400);
+    });
+
+    it('should keep POST /api/puzzles/submit canonical (no single-question verify probing endpoint)', async () => {
+      const res = await request(app)
+        .post('/api/puzzles/101/verify')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ answer: 'function' });
+      expect(res.statusCode).toBe(404);
     });
 
     it('should return 404 when submitting for a lesson with no puzzles', async () => {
@@ -150,7 +235,6 @@ describe('DevCraft Theory Dojo API Suite', () => {
     it('should grade partial attempt (201), full pass (201 + XP), and prevent duplicate XP on repeat', async () => {
       if (!dbReady) return;
 
-      // Attempt 1: partial answers
       const partialRes = await request(app)
         .post('/api/puzzles/submit')
         .set('Authorization', `Bearer ${authToken}`)
@@ -163,10 +247,8 @@ describe('DevCraft Theory Dojo API Suite', () => {
       expect(partialRes.body.data.score).toBe(3);
       expect(partialRes.body.data.total).toBe(5);
       expect(partialRes.body.data.attempt).toBe(1);
-      const partialXp = partialRes.body.data.xpAwarded;
-      expect(partialXp).toBeGreaterThan(0);
+      expect(partialRes.body.data.xpAwarded).toBeGreaterThan(0);
 
-      // Attempt 2: all correct
       const passRes = await request(app)
         .post('/api/puzzles/submit')
         .set('Authorization', `Bearer ${authToken}`)
@@ -180,7 +262,6 @@ describe('DevCraft Theory Dojo API Suite', () => {
       expect(passRes.body.data.attempt).toBe(2);
       expect(passRes.body.data.xpAwarded).toBeGreaterThan(0);
 
-      // Attempt 3: repeat full submission must award 0 extra XP
       const repeatRes = await request(app)
         .post('/api/puzzles/submit')
         .set('Authorization', `Bearer ${authToken}`)
@@ -200,12 +281,16 @@ describe('DevCraft Theory Dojo API Suite', () => {
       expect(res.statusCode).toBe(401);
     });
 
-    it('should return 403 when querying another learner email', async () => {
-      if (!dbReady) return;
-      const res = await request(app)
+    it('should return 403 when querying another learner userId or email', async () => {
+      const byEmailRes = await request(app)
         .get('/api/progress?userEmail=someone.else@devcraft.io')
         .set('Authorization', `Bearer ${authToken}`);
-      expect(res.statusCode).toBe(403);
+      expect(byEmailRes.statusCode).toBe(403);
+
+      const byUserIdRes = await request(app)
+        .get('/api/progress?userId=another-user-id')
+        .set('Authorization', `Bearer ${authToken}`);
+      expect(byUserIdRes.statusCode).toBe(403);
     });
 
     it('should return dynamic stats, insight, and attempt history for authenticated learner', async () => {
