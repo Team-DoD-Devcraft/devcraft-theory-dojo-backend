@@ -1,6 +1,6 @@
 const { verifyToken } = require('../utils/jwt');
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
@@ -10,7 +10,7 @@ function requireAuth(req, res, next) {
   }
 
   const token = authHeader.slice(7).trim();
-  const decoded = verifyToken(token);
+  const decoded = await verifyToken(token);
   if (!decoded || !decoded.email) {
     return res.status(401).json({
       success: false,
@@ -18,11 +18,44 @@ function requireAuth(req, res, next) {
     });
   }
 
+  const cleanEmail = String(decoded.email).trim().toLowerCase();
+  const permissions = Array.isArray(decoded.permissions)
+    ? decoded.permissions.map((perm) => String(perm).trim()).filter(Boolean)
+    : [];
+
   req.user = {
-    email: String(decoded.email).trim().toLowerCase(),
+    userId: String(decoded.sub || decoded.userId || cleanEmail),
+    email: cleanEmail,
     name: decoded.name || 'Learner',
+    role: decoded.role || 'learner',
+    permissions,
   };
   return next();
 }
 
-module.exports = { requireAuth };
+function requirePermission(...requiredPermissions) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required.',
+      });
+    }
+
+    const userPermissions = new Set(req.user.permissions || []);
+    const hasAccess =
+      userPermissions.has('*') ||
+      requiredPermissions.every((permission) => userPermissions.has(permission));
+
+    if (!hasAccess) {
+      return res.status(403).json({
+        success: false,
+        message: `Forbidden: missing required permission (${requiredPermissions.join(', ')})`,
+      });
+    }
+
+    return next();
+  };
+}
+
+module.exports = { requireAuth, requirePermission };

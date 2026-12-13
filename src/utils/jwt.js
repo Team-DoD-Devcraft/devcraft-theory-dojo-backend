@@ -1,12 +1,16 @@
 const crypto = require('crypto');
+const { getEnvConfig } = require('../config/env');
 
-const getSecret = () => {
-  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('JWT_SECRET must be set in production');
-  }
-  return 'devcraft_theory_dojo_dev_secret';
+const SUPPORTED_ALGORITHMS = {
+  RS256: { digest: 'RSA-SHA256', dsaEncoding: undefined },
+  ES256: { digest: 'SHA256', dsaEncoding: 'ieee-p1363' },
 };
+
+const DEV_KEY_ID = 'devcraft-dev-rsa-1';
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let devKeyPair = null;
+let jwksCache = { uri: '', expiresAt: 0, keysByKid: new Map(), fallbackKey: null };
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -16,55 +20,228 @@ function base64UrlEncode(input) {
     .replace(/\//g, '_');
 }
 
-function base64UrlDecode(str) {
+function base64UrlDecodeToBuffer(str) {
   const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
-  return Buffer.from(padded, 'base64').toString('utf8');
+  return Buffer.from(padded, 'base64');
 }
 
-function signToken(payload, expiresInSeconds = 60 * 60 * 24) {
-  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
-  const body = base64UrlEncode(JSON.stringify({ ...payload, exp }));
-  const signature = crypto
-    .createHmac('sha256', getSecret())
-    .update(`${header}.${body}`)
-    .digest('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
+function getDevKeyPair() {
+  const { isProduction, jwtPrivateKey, jwtPublicKey } = getEnvConfig();
+  if (isProduction) {
+    throw new Error('Development RSA keypair is disabled in production.');
+  }
 
-  return `${header}.${body}.${signature}`;
+  if (jwtPrivateKey && jwtPublicKey) {
+    return {
+      privateKey: crypto.createPrivateKey(jwtPrivateKey),
+      publicKey: crypto.createPublicKey(jwtPublicKey),
+    };
+  }
+
+  if (!devKeyPair) {
+    devKeyPair = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  }
+
+  return {
+    privateKey: crypto.createPrivateKey(devKeyPair.privateKey),
+    publicKey: crypto.createPublicKey(devKeyPair.publicKey),
+  };
 }
 
-function verifyToken(token) {
+function clearJwksCache() {
+  jwksCache = { uri: '', expiresAt: 0, keysByKid: new Map(), fallbackKey: null };
+}
+
+async function fetchJwksKeys(jwksUri) {
+  const response = await fetch(jwksUri, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch JWKS (${response.status})`);
+  }
+
+  const body = await response.json();
+  const keys = Array.isArray(body?.keys) ? body.keys : [];
+  const keysByKid = new Map();
+  let fallbackKey = null;
+
+  for (const jwk of keys) {
+    if (jwk.use && jwk.use !== 'sig') continue;
+    const keyObj = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+    if (jwk.kid) {
+      keysByKid.set(jwk.kid, keyObj);
+    }
+    if (!fallbackKey) {
+      fallbackKey = keyObj;
+    }
+  }
+
+  jwksCache = {
+    uri: jwksUri,
+    expiresAt: Date.now() + JWKS_CACHE_TTL_MS,
+    keysByKid,
+    fallbackKey,
+  };
+}
+
+async function resolvePublicKey(kid) {
+  const { jwksUri, jwtPublicKey, enableDevSession } = getEnvConfig();
+
+  if (jwksUri) {
+    const cacheValid =
+      jwksCache.uri === jwksUri &&
+      Date.now() < jwksCache.expiresAt &&
+      (!kid || jwksCache.keysByKid.has(kid));
+
+    if (!cacheValid) {
+      await fetchJwksKeys(jwksUri);
+    }
+
+    if (kid && jwksCache.keysByKid.has(kid)) {
+      return jwksCache.keysByKid.get(kid);
+    }
+    return kid ? null : jwksCache.fallbackKey;
+  }
+
+  if (jwtPublicKey) {
+    return crypto.createPublicKey(jwtPublicKey);
+  }
+
+  if (enableDevSession) {
+    return getDevKeyPair().publicKey;
+  }
+
+  return null;
+}
+
+function validateClaims(payload, expectedIssuer, expectedAudience) {
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= now) {
+    return false;
+  }
+  if (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf > now)) {
+    return false;
+  }
+  if (payload.iss !== expectedIssuer) {
+    return false;
+  }
+
+  const aud = payload.aud;
+  const audMatches = Array.isArray(aud) ? aud.includes(expectedAudience) : aud === expectedAudience;
+  return audMatches;
+}
+
+function verifyTokenWithPublicKey(token, publicKey, overrides = {}) {
+  if (!token || typeof token !== 'string' || !publicKey) return null;
+
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(base64UrlDecodeToBuffer(headerB64).toString('utf8'));
+    payload = JSON.parse(base64UrlDecodeToBuffer(payloadB64).toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  const algSpec = SUPPORTED_ALGORITHMS[header?.alg];
+  if (!algSpec) {
+    return null;
+  }
+
+  const keyInput = algSpec.dsaEncoding
+    ? { key: publicKey, dsaEncoding: algSpec.dsaEncoding }
+    : publicKey;
+
+  let signatureValid;
+  try {
+    signatureValid = crypto.verify(
+      algSpec.digest,
+      Buffer.from(`${headerB64}.${payloadB64}`),
+      keyInput,
+      base64UrlDecodeToBuffer(sigB64)
+    );
+  } catch {
+    return null;
+  }
+
+  if (!signatureValid) return null;
+
+  const config = getEnvConfig();
+  const expectedIssuer = overrides.issuer || config.jwtIssuer;
+  const expectedAudience = overrides.audience || config.jwtAudience;
+
+  if (!validateClaims(payload, expectedIssuer, expectedAudience)) {
+    return null;
+  }
+
+  return payload;
+}
+
+async function verifyToken(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
-  const [header, body, sig] = parts;
-  const expectedSig = crypto
-    .createHmac('sha256', getSecret())
-    .update(`${header}.${body}`)
-    .digest('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
+  let header;
+  try {
+    header = JSON.parse(base64UrlDecodeToBuffer(parts[0]).toString('utf8'));
+  } catch {
+    return null;
+  }
 
-  const sigBuf = Buffer.from(sig);
-  const expectedBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+  if (!SUPPORTED_ALGORITHMS[header?.alg]) {
     return null;
   }
 
   try {
-    const payload = JSON.parse(base64UrlDecode(body));
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
-      return null;
-    }
-    return payload;
+    const publicKey = await resolvePublicKey(header.kid);
+    return verifyTokenWithPublicKey(token, publicKey);
   } catch {
     return null;
   }
 }
 
-module.exports = { signToken, verifyToken };
+function signDevToken(payload, expiresInSeconds = 60 * 60 * 24) {
+  const { enableDevSession, jwtIssuer, jwtAudience } = getEnvConfig();
+  if (!enableDevSession) {
+    throw new Error('Development token signing is disabled in this environment.');
+  }
+
+  const { privateKey } = getDevKeyPair();
+  const now = Math.floor(Date.now() / 1000);
+
+  const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: DEV_KEY_ID }));
+  const payloadB64 = base64UrlEncode(
+    JSON.stringify({
+      ...payload,
+      iss: payload.iss || jwtIssuer,
+      aud: payload.aud || jwtAudience,
+      iat: now,
+      exp: now + expiresInSeconds,
+    })
+  );
+
+  const signature = crypto.sign(
+    'RSA-SHA256',
+    Buffer.from(`${headerB64}.${payloadB64}`),
+    privateKey
+  );
+  return `${headerB64}.${payloadB64}.${base64UrlEncode(signature)}`;
+}
+
+module.exports = {
+  signDevToken,
+  verifyToken,
+  verifyTokenWithPublicKey,
+  clearJwksCache,
+};

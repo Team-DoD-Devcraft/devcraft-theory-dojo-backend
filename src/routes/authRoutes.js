@@ -1,31 +1,41 @@
 const express = require('express');
-const { signToken } = require('../utils/jwt');
+const { getEnvConfig } = require('../config/env');
+const { signDevToken } = require('../utils/jwt');
 const { requireAuth } = require('../middleware/auth');
+const { validate, schemas } = require('../middleware/validate');
 
 const router = express.Router();
 
-// @desc    Issue signed session JWT for learner identity
+// @desc    Development-only helper to issue RS256 learner session token until central Auth service is connected
 // @route   POST /api/auth/session
-router.post('/session', (req, res) => {
-  const { email, name } = req.body || {};
-  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    return res.status(400).json({
+router.post('/session', validate({ body: schemas.sessionBody }), (req, res) => {
+  const { enableDevSession } = getEnvConfig();
+  if (!enableDevSession) {
+    return res.status(404).json({
       success: false,
-      message: 'A valid email is required to establish a session.',
+      message: 'Session helper is disabled in production. Authenticate via devcraft-auth-backend.',
     });
   }
 
-  const cleanName = typeof name === 'string' && name.trim() ? name.trim() : cleanEmail.split('@')[0];
-  const token = signToken({ email: cleanEmail, name: cleanName });
+  const cleanEmail = req.body.email.toLowerCase();
+  const cleanName = req.body.name || cleanEmail.split('@')[0];
+  const token = signDevToken({
+    sub: cleanEmail,
+    email: cleanEmail,
+    name: cleanName,
+    role: 'learner',
+    permissions: [],
+  });
 
   return res.status(200).json({
     success: true,
     token,
     user: {
+      userId: cleanEmail,
       email: cleanEmail,
       name: cleanName,
+      role: 'learner',
+      permissions: [],
     },
   });
 });
