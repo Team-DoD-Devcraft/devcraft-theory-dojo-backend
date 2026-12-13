@@ -1,52 +1,47 @@
 const Lesson = require('../models/Lesson');
-const { isAnswerMatch } = require('../utils/grading');
+const { isAnswerMatch } = require('../services/gradingService');
+const { toLessonDto } = require('../utils/dtos');
 
-function sanitizeLesson(lessonDoc) {
-  const lesson = typeof lessonDoc.toObject === 'function' ? lessonDoc.toObject() : { ...lessonDoc };
-  if (lesson.video && Array.isArray(lesson.video.checkpoints)) {
-    lesson.video.checkpoints = lesson.video.checkpoints.map((cp) => ({
-      sec: cp.sec,
-      prompt: cp.prompt,
-      label: cp.label,
-      code: cp.code,
-    }));
-  }
-  return lesson;
-}
-
-// @desc    Get all lessons for a course (optionally filtered by level)
-// @route   GET /api/lessons?courseId=react-fundamentals&level=Beginner
+// @desc    Get all lessons for a course (optionally filtered by level, paginated)
+// @route   GET /api/lessons?courseId=react-fundamentals&level=Beginner&page=1&limit=50
 exports.getLessons = async (req, res, next) => {
   try {
     const { courseId, level } = req.query;
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 50;
+    const skip = (page - 1) * limit;
+
     const filter = {};
     if (courseId) filter.courseId = courseId;
-    if (level && ['Beginner', 'Intermediate', 'Advanced'].includes(level)) {
-      filter.level = level;
-    }
+    if (level) filter.level = level;
 
-    const lessons = await Lesson.find(filter).sort({ order: 1 });
-    const sanitized = lessons.map(sanitizeLesson);
+    const [lessons, total] = await Promise.all([
+      Lesson.find(filter).sort({ order: 1 }).skip(skip).limit(limit),
+      Lesson.countDocuments(filter),
+    ]);
+    const data = lessons.map((doc) => toLessonDto(doc, undefined));
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
-      count: sanitized.length,
-      data: sanitized,
+      count: data.length,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      data,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-// @desc    Get single lesson by numeric lessonId (answers stripped from checkpoints)
+// @desc    Get single lesson by numeric lessonId (answers stripped via DTO)
 // @route   GET /api/lessons/:lessonId
 exports.getLessonById = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
-    if (!Number.isInteger(lessonId) || lessonId < 1) {
-      return res.status(400).json({ success: false, message: 'Invalid lesson ID' });
-    }
-
     const lessonDoc = await Lesson.findOne({ lessonId });
     if (!lessonDoc) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
@@ -59,17 +54,10 @@ exports.getLessonById = async (req, res, next) => {
       .sort({ order: 1 })
       .select('lessonId title minutes order');
 
-    const data = sanitizeLesson(lessonDoc);
-    data.nextLesson = nextDoc
-      ? {
-          lessonId: nextDoc.lessonId,
-          title: nextDoc.title,
-          minutes: nextDoc.minutes,
-          order: nextDoc.order,
-        }
-      : null;
-
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({
+      success: true,
+      data: toLessonDto(lessonDoc, nextDoc || null),
+    });
   } catch (error) {
     return next(error);
   }
@@ -80,18 +68,7 @@ exports.getLessonById = async (req, res, next) => {
 exports.verifyCheckpoint = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
-    if (!Number.isInteger(lessonId) || lessonId < 1) {
-      return res.status(400).json({ success: false, message: 'Invalid lesson ID' });
-    }
-
-    const { sec, answer } = req.body || {};
-    const checkpointSec = Number(sec);
-    if (!Number.isFinite(checkpointSec)) {
-      return res.status(400).json({ success: false, message: 'Checkpoint timestamp (sec) is required' });
-    }
-    if (typeof answer !== 'string' || !answer.trim()) {
-      return res.status(400).json({ success: false, message: 'Answer cannot be empty' });
-    }
+    const { sec, answer } = req.body;
 
     const lesson = await Lesson.findOne({ lessonId });
     if (!lesson) {
@@ -99,7 +76,7 @@ exports.verifyCheckpoint = async (req, res, next) => {
     }
 
     const checkpoints = lesson.video?.checkpoints || [];
-    const target = checkpoints.find((cp) => cp.sec === checkpointSec);
+    const target = checkpoints.find((cp) => cp.sec === Number(sec));
     if (!target) {
       return res.status(404).json({ success: false, message: 'Checkpoint question not found' });
     }
@@ -108,7 +85,7 @@ exports.verifyCheckpoint = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       isCorrect,
-      explanation: target.explanation || '',
+      explanation: isCorrect ? target.explanation || '' : '',
     });
   } catch (error) {
     return next(error);
@@ -120,8 +97,8 @@ exports.verifyCheckpoint = async (req, res, next) => {
 exports.createLesson = async (req, res, next) => {
   try {
     const lesson = await Lesson.create(req.body);
-    res.status(201).json({ success: true, data: sanitizeLesson(lesson) });
+    return res.status(201).json({ success: true, data: toLessonDto(lesson, undefined) });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };

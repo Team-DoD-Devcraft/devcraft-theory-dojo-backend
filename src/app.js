@@ -1,8 +1,10 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
-const morgan = require('morgan');
+const mongoose = require('mongoose');
+const { getEnvConfig } = require('./config/env');
+const { apiRateLimiter } = require('./middleware/rateLimiters');
+const requestLogger = require('./middleware/requestLogger');
 const errorHandler = require('./middleware/errorHandler');
 
 const authRoutes = require('./routes/authRoutes');
@@ -13,28 +15,25 @@ const progressRoutes = require('./routes/progressRoutes');
 
 const app = express();
 
+if (getEnvConfig().isProduction) {
+  app.set('trust proxy', 1);
+}
+
 // 1. Security Headers via Helmet
 app.use(helmet());
 
 // 2. Global Rate Limiter
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: 'Too many requests from this IP, please try again after 15 minutes.',
-  },
-});
-app.use('/api', limiter);
+app.use('/api', apiRateLimiter);
 
-// 3. CORS Configuration
-const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+// 3. CORS Configuration (browser origin filter; never replaces JWT/permission checks)
 app.use(
   cors({
     origin: (origin, cb) => {
-      if (!origin || origin === allowedOrigin || origin.startsWith('http://localhost:')) {
+      const { clientUrl, isProduction } = getEnvConfig();
+      if (!origin || (clientUrl && origin === clientUrl)) {
+        return cb(null, true);
+      }
+      if (!isProduction && origin.startsWith('http://localhost:')) {
         return cb(null, true);
       }
       return cb(new Error('Not allowed by CORS'));
@@ -45,24 +44,29 @@ app.use(
 );
 
 // 4. Body Parsers
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
-// 5. HTTP Logging (disabled during automated tests)
-if (process.env.NODE_ENV !== 'test') {
-  app.use(morgan('dev'));
-}
+// 5. Structured Request-ID Logging
+app.use(requestLogger);
 
-// 6. Health & Telemetry Endpoint
+// 6. Liveness & Readiness Probes
 app.get('/api/health', (req, res) => {
   res.status(200).json({
-    status: 'online',
+    status: 'ok',
     service: 'devcraft-theory-dojo-backend',
-    version: '1.1.0',
-    environment: process.env.NODE_ENV || 'development',
-    uptime: `${Math.floor(process.uptime())} seconds`,
-    memoryUsage: `${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)} MB`,
-    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get('/api/ready', (req, res) => {
+  const isDbConnected = mongoose.connection.readyState === 1;
+  if (!isDbConnected) {
+    return res.status(503).json({
+      status: 'not_ready',
+    });
+  }
+  return res.status(200).json({
+    status: 'ready',
   });
 });
 

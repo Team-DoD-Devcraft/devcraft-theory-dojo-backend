@@ -1,151 +1,108 @@
 const Puzzle = require('../models/Puzzle');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
 const Lesson = require('../models/Lesson');
-const { isAnswerMatch } = require('../utils/grading');
-const { getOrCreateProgress, applyDailyActivity } = require('../utils/progressHelper');
+const { gradePuzzleBatch } = require('../services/gradingService');
+const { awardBatchProgressAtomically } = require('../services/progressService');
+const { toPuzzleDto } = require('../utils/dtos');
 
-// @desc    Get puzzles for a course or lesson (answers & explanations omitted before submission)
-// @route   GET /api/puzzles?courseId=...&lessonId=...
+// @desc    Get puzzles for a course or lesson (DTO strips answers & explanation, paginated)
+// @route   GET /api/puzzles?courseId=...&lessonId=...&page=1&limit=50
 exports.getPuzzles = async (req, res, next) => {
   try {
     const { courseId, lessonId } = req.query;
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 50;
+    const skip = (page - 1) * limit;
+
     const filter = {};
     if (courseId) filter.courseId = courseId;
+    if (lessonId !== undefined) filter.lessonId = Number(lessonId);
 
-    if (lessonId !== undefined) {
-      const parsedLessonId = Number(lessonId);
-      if (!Number.isInteger(parsedLessonId) || parsedLessonId < 1) {
-        return res.status(400).json({ success: false, message: 'Invalid lessonId query parameter' });
-      }
-      filter.lessonId = parsedLessonId;
-    }
-
-    const puzzles = await Puzzle.find(filter)
-      .sort({ order: 1, puzzleId: 1 })
-      .select('-answers -explanation');
+    const [puzzles, total] = await Promise.all([
+      Puzzle.find(filter).sort({ order: 1, puzzleId: 1 }).skip(skip).limit(limit),
+      Puzzle.countDocuments(filter),
+    ]);
+    const data = puzzles.map(toPuzzleDto);
 
     return res.status(200).json({
       success: true,
-      count: puzzles.length,
-      data: puzzles,
+      count: data.length,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      data,
     });
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Get single puzzle by ID (answers & explanation omitted)
+// @desc    Get single puzzle by ID (DTO strips answers & explanation)
 // @route   GET /api/puzzles/:puzzleId
 exports.getPuzzleById = async (req, res, next) => {
   try {
     const puzzleId = Number(req.params.puzzleId);
-    if (!Number.isInteger(puzzleId) || puzzleId < 1) {
-      return res.status(400).json({ success: false, message: 'Invalid puzzle ID' });
-    }
-
-    const puzzle = await Puzzle.findOne({ puzzleId }).select('-answers -explanation');
+    const puzzle = await Puzzle.findOne({ puzzleId });
     if (!puzzle) {
       return res.status(404).json({ success: false, message: 'Puzzle not found' });
     }
-    return res.status(200).json({ success: true, data: puzzle });
+    return res.status(200).json({ success: true, data: toPuzzleDto(puzzle) });
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Grade full lesson puzzle batch on backend, record PuzzleAttempt, prevent duplicate XP
+// @desc    Canonical server-side puzzle batch grading with atomic XP deduplication
 // @route   POST /api/puzzles/submit
 exports.submitPuzzleBatch = async (req, res, next) => {
   try {
-    const userEmail = req.user.email;
-    const { lessonId, courseId = 'react-fundamentals', answers } = req.body || {};
-
+    const { userId, email: userEmail } = req.user;
+    const { lessonId, courseId, answers } = req.body;
     const parsedLessonId = Number(lessonId);
-    if (!Number.isInteger(parsedLessonId) || parsedLessonId < 1) {
-      return res.status(400).json({ success: false, message: 'Valid lessonId is required' });
-    }
 
-    if (!answers || typeof answers !== 'object' || Object.keys(answers).length === 0) {
-      return res.status(400).json({ success: false, message: 'Submission answers cannot be empty' });
-    }
-
-    const hasAnyValue = Object.values(answers).some(
-      (val) => typeof val === 'string' && val.trim().length > 0
-    );
-    if (!hasAnyValue) {
-      return res.status(400).json({ success: false, message: 'Provide at least one non-empty answer' });
-    }
-
-    const puzzles = await Puzzle.find({ courseId, lessonId: parsedLessonId }).sort({ order: 1, puzzleId: 1 });
+    const puzzles = await Puzzle.find({ courseId, lessonId: parsedLessonId }).sort({
+      order: 1,
+      puzzleId: 1,
+    });
     if (puzzles.length === 0) {
       return res.status(404).json({ success: false, message: 'No puzzles found for this lesson' });
     }
 
-    const progress = await getOrCreateProgress(userEmail, courseId);
-    const solvedSet = new Set(progress.solvedPuzzles || []);
-    let xpAwarded = 0;
+    const graded = gradePuzzleBatch(puzzles, answers);
+    const totalLessonsInCourse = graded.passed ? await Lesson.countDocuments({ courseId }) : 1;
+    const nextLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
 
-    const results = puzzles.map((q) => {
-      const submitted = answers[q.puzzleId] ?? answers[String(q.puzzleId)] ?? '';
-      const userAnswer = typeof submitted === 'string' ? submitted : '';
-      const isCorrect = isAnswerMatch(q.answers, userAnswer);
-
-      if (isCorrect && !solvedSet.has(q.puzzleId)) {
-        xpAwarded += q.xpReward || 25;
-        solvedSet.add(q.puzzleId);
-      }
-
-      return {
-        puzzleId: q.puzzleId,
-        topic: q.topic,
-        userAnswer,
-        correctAnswer: q.answers[0] || '',
-        explanation: q.explanation || '',
-        isCorrect,
-      };
+    const { progress, xpAwarded } = await awardBatchProgressAtomically({
+      user: req.user,
+      courseId,
+      lessonId: parsedLessonId,
+      solvedRewards: graded.solvedRewards,
+      lessonCompleted: graded.passed,
+      nextLessonId,
     });
 
-    const score = results.filter((r) => r.isCorrect).length;
-    const total = puzzles.length;
-    const passed = score === total;
-    const missedTopics = results.filter((r) => !r.isCorrect).map((r) => r.topic);
-
     const priorCount = await PuzzleAttempt.countDocuments({
-      userEmail,
+      userId,
       courseId,
       lessonId: parsedLessonId,
     });
     const attemptNumber = priorCount + 1;
 
-    // Award lesson completion XP only the first time a lesson is completed
-    const completedSet = new Set(progress.completedLessons || []);
-    if (passed && !completedSet.has(parsedLessonId)) {
-      completedSet.add(parsedLessonId);
-      xpAwarded += 50;
-
-      const totalLessonsInCourse = await Lesson.countDocuments({ courseId });
-      if (parsedLessonId >= progress.currentLessonId) {
-        progress.currentLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
-      }
-    }
-
-    progress.solvedPuzzles = Array.from(solvedSet);
-    progress.completedLessons = Array.from(completedSet);
-    progress.totalXp = (progress.totalXp || 0) + xpAwarded;
-    applyDailyActivity(progress);
-    await progress.save();
-
     const attemptDoc = await PuzzleAttempt.create({
+      userId,
       userEmail,
       courseId,
       lessonId: parsedLessonId,
       attempt: attemptNumber,
-      score,
-      total,
-      passed,
+      score: graded.score,
+      total: graded.total,
+      passed: graded.passed,
       xpAwarded,
-      missedTopics,
-      results,
+      missedTopics: graded.missedTopics,
+      results: graded.results,
     });
 
     return res.status(201).json({
@@ -153,63 +110,16 @@ exports.submitPuzzleBatch = async (req, res, next) => {
       data: {
         attemptId: attemptDoc._id,
         attempt: attemptNumber,
-        score,
-        total,
-        passed,
+        score: graded.score,
+        total: graded.total,
+        passed: graded.passed,
         xpAwarded,
-        missedTopics,
-        results,
+        missedTopics: graded.missedTopics,
+        results: graded.results,
         streakDays: progress.streakDays,
         totalXp: progress.totalXp,
         completedLessons: progress.completedLessons,
       },
-    });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-// @desc    Verify single puzzle submission (prevents duplicate XP)
-// @route   POST /api/puzzles/:puzzleId/verify
-exports.verifyPuzzle = async (req, res, next) => {
-  try {
-    const puzzleId = Number(req.params.puzzleId);
-    if (!Number.isInteger(puzzleId) || puzzleId < 1) {
-      return res.status(400).json({ success: false, message: 'Invalid puzzle ID' });
-    }
-
-    const { answer } = req.body || {};
-    if (typeof answer !== 'string' || !answer.trim()) {
-      return res.status(400).json({ success: false, message: 'Answer cannot be empty' });
-    }
-
-    const puzzle = await Puzzle.findOne({ puzzleId });
-    if (!puzzle) {
-      return res.status(404).json({ success: false, message: 'Puzzle not found' });
-    }
-
-    const userEmail = req.user.email;
-    const isCorrect = isAnswerMatch(puzzle.answers, answer);
-
-    const progress = await getOrCreateProgress(userEmail, puzzle.courseId);
-    const alreadySolved = (progress.solvedPuzzles || []).includes(puzzle.puzzleId);
-
-    let xpAwarded = 0;
-    if (isCorrect && !alreadySolved) {
-      xpAwarded = puzzle.xpReward || 25;
-      progress.solvedPuzzles.push(puzzle.puzzleId);
-      progress.totalXp = (progress.totalXp || 0) + xpAwarded;
-      applyDailyActivity(progress);
-      await progress.save();
-    }
-
-    return res.status(200).json({
-      success: true,
-      isCorrect,
-      xpAwarded,
-      alreadySolved,
-      hint: isCorrect ? null : puzzle.hint,
-      explanation: isCorrect ? puzzle.explanation : null,
     });
   } catch (error) {
     return next(error);
