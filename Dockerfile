@@ -1,24 +1,26 @@
-# Use official Node.js runtime as parent image
-FROM node:20-alpine
+# Stage 1: Install production dependencies cleanly from lockfile
+FROM node:20-alpine AS deps
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
 
-# Set working directory inside container
+# Stage 2: Minimal non-root runtime container
+FROM node:20-alpine AS runtime
 WORKDIR /app
 
-# Copy dependency definitions
+ENV NODE_ENV=production
+ENV PORT=5001
+
+COPY --from=deps /app/node_modules ./node_modules
 COPY package*.json ./
+COPY src ./src
 
-# Install production dependencies
-RUN npm ci --only=production
+RUN chown -R node:node /app
+USER node
 
-# Copy application source code
-COPY . .
-
-# Expose API port
 EXPOSE 5001
 
-# Set default environment
-ENV PORT=5001
-ENV NODE_ENV=production
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 5001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-# Start the server
 CMD ["node", "src/index.js"]

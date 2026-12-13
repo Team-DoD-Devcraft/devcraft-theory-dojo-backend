@@ -1,6 +1,16 @@
 node_modules
-npm-debug.log
+npm-debug.log*
 .git
 .gitignore
 .env
+.env.*
+!.env.example
 dist
+coverage
+tests
+.github
+docs
+*.postman_collection.json
+README.md
+eslint.config.mjs
+.prettierrc

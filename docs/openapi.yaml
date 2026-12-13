@@ -1,0 +1,270 @@
+openapi: 3.0.3
+info:
+  title: DevCraft Theory Dojo API
+  version: 1.0.0
+  description: Interactive lessons, video checkpoints, code puzzle grading, and atomic XP progress tracking for DevCraft.
+servers:
+  - url: http://localhost:5001/api
+    description: Local development server
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Asymmetric RS256/ES256 access token issued by devcraft-auth-backend.
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+    CourseDto:
+      type: object
+      properties:
+        courseId: { type: string }
+        title: { type: string }
+        description: { type: string }
+        level: { type: string, enum: [Beginner, Intermediate, Advanced] }
+        totalLessons: { type: integer }
+        category: { type: string }
+    PuzzleDto:
+      type: object
+      properties:
+        puzzleId: { type: integer }
+        courseId: { type: string }
+        lessonId: { type: integer }
+        order: { type: integer }
+        topic: { type: string }
+        prompt: { type: string }
+        instruction: { type: string }
+        fileName: { type: string }
+        code: { type: string }
+        hint: { type: string }
+        xpReward: { type: integer }
+
+paths:
+  /health:
+    get:
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Process is alive
+  /ready:
+    get:
+      summary: Readiness probe (checks MongoDB connectivity)
+      responses:
+        '200':
+          description: Service is ready
+        '503':
+          description: Database unavailable
+  /auth/session:
+    post:
+      summary: Development-only learner token helper (disabled in production)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                name: { type: string }
+      responses:
+        '200': { description: RS256 development token issued }
+        '400': { description: Validation error }
+        '404': { description: Disabled in production }
+  /auth/me:
+    get:
+      summary: Return current verified learner claims
+      security:
+        - BearerAuth: []
+      responses:
+        '200': { description: Verified token claims }
+        '401': { description: Unauthorized }
+  /courses:
+    get:
+      summary: List all courses (paginated)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: Paginated array of courses
+    post:
+      summary: Create a course (requires course:create permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '201': { description: Course created }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /courses/{courseId}:
+    get:
+      summary: Get single course
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Course details }
+        '404': { description: Course not found }
+  /lessons:
+    get:
+      summary: List lessons (paginated)
+      parameters:
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: level
+          in: query
+          schema: { type: string, enum: [Beginner, Intermediate, Advanced] }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200': { description: Paginated array of lessons (answers omitted) }
+    post:
+      summary: Create a lesson (requires lesson:create permission)
+      security:
+        - BearerAuth: []
+      responses:
+        '201': { description: Lesson created }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /lessons/{lessonId}:
+    get:
+      summary: Get lesson details (checkpoint answers stripped)
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Lesson details }
+        '400': { description: Invalid lessonId }
+        '404': { description: Lesson not found }
+  /lessons/{lessonId}/checkpoint/verify:
+    post:
+      summary: Verify in-video checkpoint answer server-side
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sec, answer]
+              properties:
+                sec: { type: number }
+                answer: { type: string }
+      responses:
+        '200': { description: Checkpoint grading result }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '404': { description: Lesson or checkpoint not found }
+  /puzzles:
+    get:
+      summary: List puzzles (answers and explanations omitted, paginated)
+      parameters:
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: lessonId
+          in: query
+          schema: { type: integer }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200': { description: Paginated array of PuzzleDto }
+  /puzzles/{puzzleId}:
+    get:
+      summary: Get single puzzle (answers and explanation omitted)
+      parameters:
+        - name: puzzleId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: PuzzleDto }
+        '404': { description: Puzzle not found }
+  /puzzles/submit:
+    post:
+      summary: Canonical server-side puzzle batch grading and atomic XP awarding
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lessonId, answers]
+              properties:
+                lessonId: { type: integer }
+                courseId: { type: string, default: react-fundamentals }
+                answers:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '201': { description: Attempt graded and recorded }
+        '400': { description: Validation error or unexpected body field }
+        '401': { description: Unauthorized }
+        '404': { description: No puzzles found }
+  /progress:
+    get:
+      summary: Get authenticated learner progress and attempt history
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: query
+          schema: { type: string, default: react-fundamentals }
+      responses:
+        '200': { description: Learner progress summary and attempts }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /progress/complete-lesson:
+    post:
+      summary: Mark lesson completed atomically (idempotent XP)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lessonId]
+              properties:
+                lessonId: { type: integer }
+                courseId: { type: string, default: react-fundamentals }
+      responses:
+        '200': { description: Lesson completed }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '404': { description: Lesson not found }

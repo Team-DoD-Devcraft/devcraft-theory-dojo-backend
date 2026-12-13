@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "DevCraft Theory Dojo API",
-    "description": "Collection of all REST API endpoints (positive and negative tests) for Module 01 (Theory Dojo)",
+    "description": "Synced REST API collection (positive and negative tests) matching docs/openapi.yaml for Theory Dojo",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -10,14 +10,21 @@
   ],
   "item": [
     {
-      "name": "1. Health Check",
+      "name": "1. Health Probe (Liveness)",
       "request": {
         "method": "GET",
         "url": "{{baseUrl}}/health"
       }
     },
     {
-      "name": "2. Authenticate Session (Sets Token)",
+      "name": "2. Readiness Probe (Database)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/ready"
+      }
+    },
+    {
+      "name": "3. Dev Auth Session (Sets Token)",
       "event": [
         {
           "listen": "test",
@@ -41,28 +48,36 @@
       }
     },
     {
-      "name": "3. Get All Courses",
+      "name": "4. Get Current Authenticated User",
       "request": {
         "method": "GET",
-        "url": "{{baseUrl}}/courses"
+        "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
+        "url": "{{baseUrl}}/auth/me"
       }
     },
     {
-      "name": "4. Get Lessons (Filtered by Level)",
+      "name": "5. Get All Courses (Paginated)",
       "request": {
         "method": "GET",
-        "url": "{{baseUrl}}/lessons?courseId=react-fundamentals&level=Beginner"
+        "url": "{{baseUrl}}/courses?page=1&limit=20"
       }
     },
     {
-      "name": "5. Get Single Lesson Details (No Leaked Answers)",
+      "name": "6. Get Lessons (Filtered & Paginated)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/lessons?courseId=react-fundamentals&level=Beginner&page=1&limit=20"
+      }
+    },
+    {
+      "name": "7. Get Single Lesson Details (No Answers)",
       "request": {
         "method": "GET",
         "url": "{{baseUrl}}/lessons/4"
       }
     },
     {
-      "name": "6. Verify Video Checkpoint Popup",
+      "name": "8. Verify Video Checkpoint Popup",
       "request": {
         "method": "POST",
         "header": [
@@ -77,14 +92,14 @@
       }
     },
     {
-      "name": "7. Get Lesson Puzzles (No Answers Exposed)",
+      "name": "9. Get Lesson Puzzles (No Answers Exposed)",
       "request": {
         "method": "GET",
-        "url": "{{baseUrl}}/puzzles?courseId=react-fundamentals&lessonId=4"
+        "url": "{{baseUrl}}/puzzles?courseId=react-fundamentals&lessonId=4&page=1&limit=20"
       }
     },
     {
-      "name": "8. Submit Puzzle Batch (Server-Side Grading)",
+      "name": "10. Submit Puzzle Batch (Canonical Grading + Atomic XP)",
       "request": {
         "method": "POST",
         "header": [
@@ -99,7 +114,7 @@
       }
     },
     {
-      "name": "9. Get Authenticated User Progress & Marks",
+      "name": "11. Get Authenticated Learner Progress",
       "request": {
         "method": "GET",
         "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
@@ -107,7 +122,22 @@
       }
     },
     {
-      "name": "10. [Negative] Unauthenticated Submit (Expect 401)",
+      "name": "12. Complete Lesson (Idempotent)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{authToken}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"lessonId\": 1,\n  \"courseId\": \"react-fundamentals\"\n}"
+        },
+        "url": "{{baseUrl}}/progress/complete-lesson"
+      }
+    },
+    {
+      "name": "13. [Negative] Unauthenticated Submit (Expect 401)",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -119,7 +149,37 @@
       }
     },
     {
-      "name": "11. [Negative] Invalid Lesson ID (Expect 400)",
+      "name": "14. [Negative] Course Creation Without Permission (Expect 403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{authToken}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"courseId\": \"test-course\",\n  \"title\": \"Unauthorized Course\"\n}"
+        },
+        "url": "{{baseUrl}}/courses"
+      }
+    },
+    {
+      "name": "15. [Negative] Mass Assignment on Submit (Expect 400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{authToken}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"lessonId\": 4,\n  \"answers\": { \"1\": \"props\" },\n  \"totalXp\": 99999\n}"
+        },
+        "url": "{{baseUrl}}/puzzles/submit"
+      }
+    },
+    {
+      "name": "16. [Negative] Invalid Lesson ID (Expect 400)",
       "request": {
         "method": "GET",
         "url": "{{baseUrl}}/lessons/invalid-id"
