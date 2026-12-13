@@ -10,11 +10,16 @@ const WeekActivitySchema = new mongoose.Schema(
 
 const ProgressSchema = new mongoose.Schema(
   {
-    userEmail: {
+    userId: {
       type: String,
       required: true,
       trim: true,
+    },
+    userEmail: {
+      type: String,
+      trim: true,
       lowercase: true,
+      default: '',
     },
     courseId: {
       type: String,
@@ -62,9 +67,11 @@ const ProgressSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    optimisticConcurrency: true,
   }
 );
 
-ProgressSchema.index({ userEmail: 1, courseId: 1 }, { unique: true });
+ProgressSchema.index({ userId: 1, courseId: 1 }, { unique: true });
+ProgressSchema.index({ userEmail: 1, courseId: 1 });
 
 module.exports = mongoose.model('Progress', ProgressSchema);

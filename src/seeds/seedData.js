@@ -10,7 +10,8 @@ const coursesSeed = [
   {
     courseId: 'react-fundamentals',
     title: 'React Fundamentals',
-    description: 'Master core reactive components, unidirectional props, virtual DOM and declarative state.',
+    description:
+      'Master core reactive components, unidirectional props, virtual DOM and declarative state.',
     level: 'Beginner',
     totalLessons: 8,
     category: 'Frontend Development',
@@ -59,7 +60,8 @@ const lessonsSeed = [
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
       durationSeconds: 15,
       startSec: 0,
-      caption: 'A quick tour of declarative components and why React organizes interfaces as trees.',
+      caption:
+        'A quick tour of declarative components and why React organizes interfaces as trees.',
       code: 'function Welcome() {\n  return <h1>Welcome!</h1>;\n}',
       captions: [
         'React breaks interfaces into small reusable building blocks.',
@@ -151,10 +153,7 @@ const lessonsSeed = [
       },
     ],
     keyTakeaway: 'Component names must start with an uppercase letter.',
-    learningOutcomes: [
-      'Export and import custom components',
-      'Follow React capitalization rules',
-    ],
+    learningOutcomes: ['Export and import custom components', 'Follow React capitalization rules'],
     resources: [
       { resourceId: 'starter-3', label: 'Starter code', kind: 'code' },
       { resourceId: 'transcript-3', label: 'Lesson transcript', kind: 'transcript' },

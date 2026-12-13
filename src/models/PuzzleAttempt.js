@@ -14,11 +14,16 @@ const QuestionReviewSchema = new mongoose.Schema(
 
 const PuzzleAttemptSchema = new mongoose.Schema(
   {
-    userEmail: {
+    userId: {
       type: String,
       required: true,
       trim: true,
+    },
+    userEmail: {
+      type: String,
+      trim: true,
       lowercase: true,
+      default: '',
     },
     courseId: {
       type: String,
@@ -58,6 +63,7 @@ const PuzzleAttemptSchema = new mongoose.Schema(
   }
 );
 
-PuzzleAttemptSchema.index({ userEmail: 1, courseId: 1, lessonId: 1, createdAt: -1 });
+PuzzleAttemptSchema.index({ userId: 1, createdAt: -1 });
+PuzzleAttemptSchema.index({ userId: 1, courseId: 1, lessonId: 1, createdAt: -1 });
 
 module.exports = mongoose.model('PuzzleAttempt', PuzzleAttemptSchema);
