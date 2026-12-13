@@ -15,9 +15,10 @@ let authToken = '';
 let dbReady = false;
 
 beforeAll(async () => {
-  if (process.env.MONGO_URI) {
+  const testMongoUri = (process.env.MONGO_URI_TEST || process.env.MONGO_URI || '').trim();
+  if (testMongoUri) {
     try {
-      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
       dbReady = mongoose.connection.readyState === 1;
     } catch {
       dbReady = false;
