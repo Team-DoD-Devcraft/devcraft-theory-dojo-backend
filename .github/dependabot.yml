@@ -1,16 +1,21 @@
-version: 2
-# Automatic Dependabot version-update PRs are disabled (open-pull-requests-limit: 0)
-# to keep branch and PR history clean and human-reviewed.
-# Dependabot Security Alerts remain enabled in repository Security settings.
+﻿version: 2
+# Temporary noise-control hold on routine version-update PRs (open-pull-requests-limit: 0).
+# Both Dependabot Security Alerts and Dependabot Security Update PRs remain enabled in repository settings.
 updates:
   - package-ecosystem: 'npm'
     directory: '/'
     schedule:
       interval: 'monthly'
     open-pull-requests-limit: 0
+    labels:
+      - 'dependencies'
+      - 'security'
 
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
       interval: 'monthly'
     open-pull-requests-limit: 0
+    labels:
+      - 'dependencies'
+      - 'ci'
