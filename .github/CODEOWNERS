@@ -1,13 +1,14 @@
-# Strict service ownership: only designated Theory Dojo maintainers are code owners.
+﻿# Strict service ownership: designated Theory Dojo maintainer + backup Organization Owner reviewer.
 # Do not grant blanket @Team-DoD-Devcraft/backend-team Write access here.
-* @kaushalyawijesiri0-lang
+* @kaushalyawijesiri0-lang @Lokupathirage-Tihara
 
-# Auth, security & data integrity paths
-/src/middleware/ @kaushalyawijesiri0-lang
-/src/utils/jwt.js @kaushalyawijesiri0-lang
-/src/services/progressService.js @kaushalyawijesiri0-lang
-/src/models/ @kaushalyawijesiri0-lang
+# Auth, security, configuration & data integrity paths
+/src/config/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/middleware/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/utils/jwt.js @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/services/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/models/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
 
 # CI/CD & Docker infrastructure
-/.github/ @kaushalyawijesiri0-lang
-/Dockerfile @kaushalyawijesiri0-lang
+/.github/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/Dockerfile @kaushalyawijesiri0-lang @Lokupathirage-Tihara
