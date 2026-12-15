@@ -92,14 +92,16 @@ describe('DevCraft Theory Dojo API Suite (Integration)', () => {
       authToken = res.body.token;
     });
 
-    it('should disable /api/auth/session in production', async () => {
+    it('should disable /api/auth/session in staging and production', async () => {
       const prevEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'production';
       try {
-        const res = await request(app)
-          .post('/api/auth/session')
-          .send({ email: TEST_USER_EMAIL, name: 'Prod Attempt' });
-        expect(res.statusCode).toBe(404);
+        for (const deployedEnv of ['staging', 'production']) {
+          process.env.NODE_ENV = deployedEnv;
+          const res = await request(app)
+            .post('/api/auth/session')
+            .send({ email: TEST_USER_EMAIL, name: 'Deployed Attempt' });
+          expect(res.statusCode).toBe(404);
+        }
       } finally {
         process.env.NODE_ENV = prevEnv;
       }

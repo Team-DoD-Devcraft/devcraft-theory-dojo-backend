@@ -6,7 +6,9 @@ const {
   verifyTokenWithPublicKey,
   clearJwksCache,
 } = require('../../src/utils/jwt');
-const { requirePermission } = require('../../src/middleware/auth');
+const { requireAuth, requirePermission } = require('../../src/middleware/auth');
+const Lesson = require('../../src/models/Lesson');
+const { generateLocalDevAdminToken } = require('../../scripts/printDevAdminToken');
 
 function base64Url(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -127,5 +129,75 @@ describe('JWT Asymmetric Verification & Env Validation (Unit)', () => {
 
     middleware({ user: { permissions: ['course:create'] } }, res, next);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('should enforce startup validation and disable dev token minting in both staging and production', () => {
+    for (const deployedEnv of ['staging', 'production']) {
+      process.env.NODE_ENV = deployedEnv;
+      delete process.env.MONGO_URI;
+      delete process.env.CLIENT_URL;
+      delete process.env.JWKS_URI;
+      delete process.env.JWT_PUBLIC_KEY;
+
+      expect(() => validateEnv()).toThrow(/Environment validation failed/);
+      expect(() => signDevToken({ sub: 'u-1', email: 'a@b.com' })).toThrow(/disabled/);
+      expect(() => generateLocalDevAdminToken()).toThrow(/disabled/);
+    }
+  });
+
+  it('should reject tokens missing immutable sub claim in staging and production', async () => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const now = Math.floor(Date.now() / 1000);
+    const header = base64Url({ alg: 'RS256', typ: 'JWT', kid: 'prod-key-1' });
+    const payloadWithoutSub = base64Url({
+      email: 'mutable.email@devcraft.io',
+      iss: 'devcraft-auth',
+      aud: 'devcraft-services',
+      iat: now,
+      exp: now + 300,
+    });
+    const sig = crypto
+      .sign('RSA-SHA256', Buffer.from(`${header}.${payloadWithoutSub}`), privateKey)
+      .toString('base64')
+      .replace(/=/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+    const tokenWithoutSub = `${header}.${payloadWithoutSub}.${sig}`;
+
+    for (const deployedEnv of ['staging', 'production']) {
+      process.env.NODE_ENV = deployedEnv;
+      process.env.JWT_PUBLIC_KEY = publicPem;
+
+      const req = { headers: { authorization: `Bearer ${tokenWithoutSub}` } };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      const next = jest.fn();
+
+      await requireAuth(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
+  it('should omit redundant Mongoose subdocument _id fields on Lesson embedded arrays', () => {
+    const doc = new Lesson({
+      lessonId: 100,
+      courseId: 'react-fundamentals',
+      title: 'Clean Embedded Arrays',
+      minutes: 5,
+      order: 1,
+      sections: [{ sectionId: 's1', title: 'Sec 1', body: 'Body' }],
+      resources: [{ resourceId: 'r1', label: 'Starter', kind: 'code', url: '' }],
+      video: {
+        markers: [{ sec: 5, label: 'Marker', checkpoint: true }],
+        checkpoints: [{ sec: 5, prompt: 'Q?', code: '__BLANK__', answers: ['ans'] }],
+      },
+    });
+    const plain = doc.toObject();
+    expect(plain._id).toBeDefined();
+    expect(plain.sections[0]._id).toBeUndefined();
+    expect(plain.resources[0]._id).toBeUndefined();
+    expect(plain.video.markers[0]._id).toBeUndefined();
+    expect(plain.video.checkpoints[0]._id).toBeUndefined();
   });
 });
