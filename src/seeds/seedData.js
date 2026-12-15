@@ -3,6 +3,7 @@ const dotenv = require('dotenv');
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Puzzle = require('../models/Puzzle');
+const { syncCounterFloor } = require('../models/Counter');
 
 dotenv.config();
 
@@ -589,8 +590,12 @@ const puzzlesSeed = [
 ];
 
 const seedDB = async () => {
-  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_SEED !== 'true') {
-    console.error('[Seed Error] Refusing to run seed script in production environment.');
+  const envName = (process.env.NODE_ENV || 'development').trim().toLowerCase();
+  if (
+    (envName === 'production' || envName === 'staging') &&
+    process.env.ALLOW_PROD_SEED !== 'true'
+  ) {
+    console.error(`[Seed Error] Refusing to run seed script in ${envName} environment.`);
     process.exit(1);
   }
 
@@ -610,7 +615,10 @@ const seedDB = async () => {
       coursesSeed.map((c) => ({
         updateOne: {
           filter: { courseId: c.courseId },
-          update: { $set: c },
+          update: {
+            $set: c,
+            $setOnInsert: { isArchived: false, archivedAt: null },
+          },
           upsert: true,
         },
       }))
@@ -620,7 +628,10 @@ const seedDB = async () => {
       lessonsSeed.map((l) => ({
         updateOne: {
           filter: { lessonId: l.lessonId },
-          update: { $set: l },
+          update: {
+            $set: l,
+            $setOnInsert: { isArchived: false, archivedAt: null },
+          },
           upsert: true,
         },
       }))
@@ -630,14 +641,51 @@ const seedDB = async () => {
       puzzlesSeed.map((p) => ({
         updateOne: {
           filter: { puzzleId: p.puzzleId },
-          update: { $set: p },
+          update: {
+            $set: p,
+            $setOnInsert: { isArchived: false, archivedAt: null },
+          },
           upsert: true,
         },
       }))
     );
 
+    await Promise.all([
+      Course.updateMany(
+        { isArchived: { $exists: false } },
+        { $set: { isArchived: false, archivedAt: null } }
+      ),
+      Lesson.updateMany(
+        { isArchived: { $exists: false } },
+        { $set: { isArchived: false, archivedAt: null } }
+      ),
+      Puzzle.updateMany(
+        { isArchived: { $exists: false } },
+        { $set: { isArchived: false, archivedAt: null } }
+      ),
+    ]);
+
+    const [highestLesson, highestPuzzle] = await Promise.all([
+      Lesson.findOne().sort({ lessonId: -1 }).select('lessonId'),
+      Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId'),
+    ]);
+
+    const maxLessonFloor = Math.max(
+      highestLesson?.lessonId || 0,
+      ...lessonsSeed.map((l) => l.lessonId)
+    );
+    const maxPuzzleFloor = Math.max(
+      highestPuzzle?.puzzleId || 0,
+      ...puzzlesSeed.map((p) => p.puzzleId)
+    );
+
+    await Promise.all([
+      syncCounterFloor('lessonId', maxLessonFloor),
+      syncCounterFloor('puzzleId', maxPuzzleFloor),
+    ]);
+
     console.log(
-      `[Seed] Upserted ${coursesSeed.length} course, ${lessonsSeed.length} lessons, and ${puzzlesSeed.length} puzzles cleanly.`
+      `[Seed] Upserted ${coursesSeed.length} course, ${lessonsSeed.length} lessons, and ${puzzlesSeed.length} puzzles cleanly (counters synced: lessonId>=${maxLessonFloor}, puzzleId>=${maxPuzzleFloor}).`
     );
     await mongoose.disconnect();
     process.exit(0);

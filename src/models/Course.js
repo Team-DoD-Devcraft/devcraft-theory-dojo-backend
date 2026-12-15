@@ -7,6 +7,7 @@ const CourseSchema = new mongoose.Schema(
       required: true,
       unique: true,
       trim: true,
+      lowercase: true,
     },
     title: {
       type: String,
@@ -29,10 +30,21 @@ const CourseSchema = new mongoose.Schema(
     category: {
       type: String,
       default: 'Frontend Development',
+      trim: true,
     },
     icon: {
       type: String,
       default: 'CodeXml',
+      trim: true,
+    },
+    isArchived: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
     },
   },
   {

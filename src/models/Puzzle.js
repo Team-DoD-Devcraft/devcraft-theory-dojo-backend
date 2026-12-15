@@ -10,12 +10,12 @@ const PuzzleSchema = new mongoose.Schema(
     courseId: {
       type: String,
       required: true,
-      default: 'react-fundamentals',
+      trim: true,
+      lowercase: true,
     },
     lessonId: {
       type: Number,
       required: true,
-      default: 4,
     },
     order: {
       type: Number,
@@ -24,18 +24,22 @@ const PuzzleSchema = new mongoose.Schema(
     topic: {
       type: String,
       required: true,
+      trim: true,
     },
     prompt: {
       type: String,
       required: true,
+      trim: true,
     },
     instruction: {
       type: String,
       required: true,
+      trim: true,
     },
     fileName: {
       type: String,
       default: 'Component.js',
+      trim: true,
     },
     code: {
       type: String,
@@ -59,6 +63,14 @@ const PuzzleSchema = new mongoose.Schema(
       type: Number,
       default: 25,
     },
+    isArchived: {
+      type: Boolean,
+      default: false,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -66,5 +78,6 @@ const PuzzleSchema = new mongoose.Schema(
 );
 
 PuzzleSchema.index({ courseId: 1, lessonId: 1, order: 1 });
+PuzzleSchema.index({ courseId: 1, lessonId: 1, isArchived: 1, order: 1 });
 
 module.exports = mongoose.model('Puzzle', PuzzleSchema);
