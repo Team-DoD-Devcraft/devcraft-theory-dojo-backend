@@ -26,9 +26,9 @@ function base64UrlDecodeToBuffer(str) {
 }
 
 function getDevKeyPair() {
-  const { isProduction, jwtPrivateKey, jwtPublicKey } = getEnvConfig();
-  if (isProduction) {
-    throw new Error('Development RSA keypair is disabled in production.');
+  const { isDeployedEnv, jwtPrivateKey, jwtPublicKey } = getEnvConfig();
+  if (isDeployedEnv) {
+    throw new Error('Development RSA keypair is disabled in staging and production.');
   }
 
   if (jwtPrivateKey && jwtPublicKey) {

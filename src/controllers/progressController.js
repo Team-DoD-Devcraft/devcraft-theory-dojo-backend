@@ -111,12 +111,18 @@ exports.completeLesson = async (req, res, next) => {
     const parsedLessonId = Number(req.body.lessonId);
     const courseId = req.body.courseId || 'react-fundamentals';
 
-    const lessonExists = await Lesson.exists({ lessonId: parsedLessonId, courseId });
-    if (!lessonExists) {
+    const [courseActive, lessonActive] = await Promise.all([
+      Course.exists({ courseId, isArchived: { $ne: true } }),
+      Lesson.exists({ lessonId: parsedLessonId, courseId, isArchived: { $ne: true } }),
+    ]);
+    if (!courseActive || !lessonActive) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
 
-    const totalLessonsInCourse = await Lesson.countDocuments({ courseId });
+    const totalLessonsInCourse = await Lesson.countDocuments({
+      courseId,
+      isArchived: { $ne: true },
+    });
     const nextLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
 
     const { progress, xpAwarded } = await completeLessonAtomically({

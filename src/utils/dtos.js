@@ -1,15 +1,48 @@
-function toCourseDto(courseDoc) {
+function parsePagination(query = {}) {
+  const page = Number(query.page) || 1;
+  const limit = Number(query.limit) || 50;
+  const skip = (page - 1) * limit;
+  return { page, limit, skip };
+}
+
+function formatPaginatedResponse(data, page, limit, total) {
+  return {
+    success: true,
+    count: data.length,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+    data,
+  };
+}
+
+function toCourseDto(courseDoc, activeTotalLessons) {
   return {
     courseId: courseDoc.courseId,
     title: courseDoc.title,
     description: courseDoc.description || '',
     level: courseDoc.level,
-    totalLessons: courseDoc.totalLessons || 0,
+    totalLessons:
+      typeof activeTotalLessons === 'number' ? activeTotalLessons : courseDoc.totalLessons || 0,
     category: courseDoc.category || 'Frontend Development',
+    icon: courseDoc.icon || 'CodeXml',
   };
 }
 
-function toLessonDto(lessonDoc, nextLessonDoc = null) {
+function toAdminCourseDto(courseDoc, activeTotalLessons) {
+  return {
+    ...toCourseDto(courseDoc, activeTotalLessons),
+    isArchived: Boolean(courseDoc.isArchived),
+    archivedAt: courseDoc.archivedAt || null,
+    createdAt: courseDoc.createdAt || null,
+    updatedAt: courseDoc.updatedAt || null,
+  };
+}
+
+function buildLessonBaseDto(lessonDoc, { includeSecrets = false } = {}) {
   const sections = (lessonDoc.sections || []).map((s) => ({
     sectionId: s.sectionId,
     title: s.title,
@@ -21,7 +54,8 @@ function toLessonDto(lessonDoc, nextLessonDoc = null) {
   const resources = (lessonDoc.resources || []).map((r) => ({
     resourceId: r.resourceId,
     label: r.label,
-    kind: r.kind,
+    kind: r.kind || 'code',
+    url: r.url || '',
   }));
 
   let video;
@@ -33,35 +67,55 @@ function toLessonDto(lessonDoc, nextLessonDoc = null) {
       startSec: lessonDoc.video.startSec || 0,
       caption: lessonDoc.video.caption || '',
       code: lessonDoc.video.code || '',
-      captions: Array.isArray(lessonDoc.video.captions) ? lessonDoc.video.captions : [],
+      captions: Array.isArray(lessonDoc.video.captions) ? [...lessonDoc.video.captions] : [],
+      provider: lessonDoc.video.provider || 'cdn',
+      thumbnailUrl: lessonDoc.video.thumbnailUrl || '',
       markers: (lessonDoc.video.markers || []).map((m) => ({
         sec: m.sec,
         label: m.label,
+        description: m.description || '',
         checkpoint: Boolean(m.checkpoint),
       })),
-      // Explicitly omit answers and explanations from learner API responses
-      checkpoints: (lessonDoc.video.checkpoints || []).map((cp) => ({
-        sec: cp.sec,
-        prompt: cp.prompt,
-        label: cp.label || '',
-        code: cp.code || '',
-      })),
+      checkpoints: (lessonDoc.video.checkpoints || []).map((cp) => {
+        const baseCheckpoint = {
+          sec: cp.sec,
+          prompt: cp.prompt,
+          label: cp.label || '',
+          code: cp.code || '',
+        };
+        if (includeSecrets) {
+          return {
+            ...baseCheckpoint,
+            answers: Array.isArray(cp.answers) ? [...cp.answers] : [],
+            explanation: cp.explanation || '',
+          };
+        }
+        return baseCheckpoint;
+      }),
     };
   }
 
-  const dto = {
+  return {
     lessonId: lessonDoc.lessonId,
     courseId: lessonDoc.courseId,
     title: lessonDoc.title,
     level: lessonDoc.level,
     minutes: lessonDoc.minutes,
     order: lessonDoc.order,
+    glyph: lessonDoc.glyph || '</>',
+    tone: lessonDoc.tone || 'primary',
     sections,
     keyTakeaway: lessonDoc.keyTakeaway || '',
-    learningOutcomes: Array.isArray(lessonDoc.learningOutcomes) ? lessonDoc.learningOutcomes : [],
+    learningOutcomes: Array.isArray(lessonDoc.learningOutcomes)
+      ? [...lessonDoc.learningOutcomes]
+      : [],
     resources,
     video,
   };
+}
+
+function toLessonDto(lessonDoc, nextLessonDoc = null) {
+  const dto = buildLessonBaseDto(lessonDoc, { includeSecrets: false });
 
   if (nextLessonDoc !== undefined && nextLessonDoc !== null) {
     dto.nextLesson = {
@@ -75,6 +129,16 @@ function toLessonDto(lessonDoc, nextLessonDoc = null) {
   }
 
   return dto;
+}
+
+function toAdminLessonDto(lessonDoc) {
+  return {
+    ...buildLessonBaseDto(lessonDoc, { includeSecrets: true }),
+    isArchived: Boolean(lessonDoc.isArchived),
+    archivedAt: lessonDoc.archivedAt || null,
+    createdAt: lessonDoc.createdAt || null,
+    updatedAt: lessonDoc.updatedAt || null,
+  };
 }
 
 function toPuzzleDto(puzzleDoc) {
@@ -91,6 +155,18 @@ function toPuzzleDto(puzzleDoc) {
     code: puzzleDoc.code,
     hint: puzzleDoc.hint || '',
     xpReward: puzzleDoc.xpReward || 25,
+  };
+}
+
+function toAdminPuzzleDto(puzzleDoc) {
+  return {
+    ...toPuzzleDto(puzzleDoc),
+    answers: Array.isArray(puzzleDoc.answers) ? [...puzzleDoc.answers] : [],
+    explanation: puzzleDoc.explanation || '',
+    isArchived: Boolean(puzzleDoc.isArchived),
+    archivedAt: puzzleDoc.archivedAt || null,
+    createdAt: puzzleDoc.createdAt || null,
+    updatedAt: puzzleDoc.updatedAt || null,
   };
 }
 
@@ -117,8 +193,13 @@ function toProgressDto({ progress, courseId, defaultWeek, insight, progressLesso
 }
 
 module.exports = {
+  parsePagination,
+  formatPaginatedResponse,
   toCourseDto,
+  toAdminCourseDto,
   toLessonDto,
+  toAdminLessonDto,
   toPuzzleDto,
+  toAdminPuzzleDto,
   toProgressDto,
 };

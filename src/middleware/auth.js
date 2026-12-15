@@ -1,3 +1,4 @@
+const { getEnvConfig } = require('../config/env');
 const { verifyToken } = require('../utils/jwt');
 
 async function requireAuth(req, res, next) {
@@ -18,13 +19,32 @@ async function requireAuth(req, res, next) {
     });
   }
 
+  const { isDeployedEnv } = getEnvConfig();
+  const rawSub = typeof decoded.sub === 'string' ? decoded.sub.trim() : '';
+  const rawLegacyUserId = typeof decoded.userId === 'string' ? decoded.userId.trim() : '';
+
+  if (isDeployedEnv && !rawSub) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid authentication token: immutable subject (sub) claim is required.',
+    });
+  }
+
+  const stableUserId = rawSub || rawLegacyUserId;
+  if (!stableUserId) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid authentication token: missing stable user identifier.',
+    });
+  }
+
   const cleanEmail = String(decoded.email).trim().toLowerCase();
   const permissions = Array.isArray(decoded.permissions)
     ? decoded.permissions.map((perm) => String(perm).trim()).filter(Boolean)
     : [];
 
   req.user = {
-    userId: String(decoded.sub || decoded.userId || cleanEmail),
+    userId: stableUserId,
     email: cleanEmail,
     name: decoded.name || 'Learner',
     role: decoded.role || 'learner',

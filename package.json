@@ -7,9 +7,10 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "seed": "node src/seeds/seedData.js",
-    "lint": "eslint src tests",
-    "format": "prettier --write \"src/**/*.js\" \"tests/**/*.js\"",
-    "format:check": "prettier --check \"src/**/*.js\" \"tests/**/*.js\"",
+    "token:dev-admin": "node scripts/printDevAdminToken.js",
+    "lint": "eslint src tests scripts",
+    "format": "prettier --write \"src/**/*.js\" \"tests/**/*.js\" \"scripts/**/*.js\"",
+    "format:check": "prettier --check \"src/**/*.js\" \"tests/**/*.js\" \"scripts/**/*.js\"",
     "test": "jest --runInBand",
     "test:watch": "jest --watch",
     "test:debug": "jest --runInBand --detectOpenHandles"
