@@ -313,16 +313,14 @@ exports.submitPuzzleBatch = async (req, res, next) => {
 
     const hierarchyActive = await isParentHierarchyActive(courseId, parsedLessonId);
 
+    let recoveredAttempt = null;
     if (orphanedPending) {
-      const { attemptDoc, progress } = await finalizePendingAttemptAtomically(
-        req.user,
-        orphanedPending
-      );
+      recoveredAttempt = await finalizePendingAttemptAtomically(req.user, orphanedPending);
       if (!hierarchyActive) {
         return res.status(200).json({
           success: true,
           recovered: true,
-          data: formatSubmissionPayload(attemptDoc, progress),
+          data: formatSubmissionPayload(recoveredAttempt.attemptDoc, recoveredAttempt.progress),
         });
       }
     }
@@ -343,6 +341,13 @@ exports.submitPuzzleBatch = async (req, res, next) => {
       puzzleId: 1,
     });
     if (puzzles.length === 0) {
+      if (recoveredAttempt) {
+        return res.status(200).json({
+          success: true,
+          recovered: true,
+          data: formatSubmissionPayload(recoveredAttempt.attemptDoc, recoveredAttempt.progress),
+        });
+      }
       return res.status(404).json({
         success: false,
         message: 'No active puzzles found for this lesson',
@@ -384,6 +389,12 @@ exports.submitPuzzleBatch = async (req, res, next) => {
       if (err && err.code === 11000 && submissionKey) {
         const winner = await PuzzleAttempt.findOne({ userId, submissionKey });
         if (winner) {
+          if (winner.courseId !== courseId || winner.lessonId !== parsedLessonId) {
+            return res.status(409).json({
+              success: false,
+              message: 'X-Idempotency-Key was already used for a different lesson submission.',
+            });
+          }
           const { attemptDoc, progress } = await finalizePendingAttemptAtomically(req.user, winner);
           return res.status(200).json({
             success: true,

@@ -248,6 +248,96 @@ const checkpointQuestionSchema = z
   })
   .strict();
 
+function validateVideoInvariants(video, ctx) {
+  const markers = Array.isArray(video.markers) ? video.markers : [];
+  const checkpoints = Array.isArray(video.checkpoints) ? video.checkpoints : [];
+  const durationSeconds = Number(video.durationSeconds) || 0;
+  const startSec = Number(video.startSec) || 0;
+
+  const seenMarkerSecs = new Set();
+  for (let i = 0; i < markers.length; i += 1) {
+    const marker = markers[i];
+    if (seenMarkerSecs.has(marker.sec)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['markers', i, 'sec'],
+        message: `Duplicate marker timestamp (${marker.sec}s)`,
+      });
+    }
+    seenMarkerSecs.add(marker.sec);
+
+    if (durationSeconds > 0 && marker.sec > durationSeconds) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['markers', i, 'sec'],
+        message: `Marker timestamp (${marker.sec}s) cannot exceed video duration (${durationSeconds}s)`,
+      });
+    }
+  }
+
+  const seenCheckpointSecs = new Set();
+  let missingCheckpointMarkers = 0;
+
+  for (let i = 0; i < checkpoints.length; i += 1) {
+    const cp = checkpoints[i];
+    if (seenCheckpointSecs.has(cp.sec)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['checkpoints', i, 'sec'],
+        message: `Duplicate checkpoint timestamp (${cp.sec}s)`,
+      });
+    }
+    seenCheckpointSecs.add(cp.sec);
+
+    if (durationSeconds > 0 && cp.sec > durationSeconds) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['checkpoints', i, 'sec'],
+        message: `Checkpoint timestamp (${cp.sec}s) cannot exceed video duration (${durationSeconds}s)`,
+      });
+    }
+
+    const matchingMarkers = markers.filter((m) => m.sec === cp.sec);
+    if (matchingMarkers.length === 0) {
+      missingCheckpointMarkers += 1;
+    } else if (matchingMarkers.some((m) => !m.checkpoint)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['markers'],
+        message: `Marker at ${cp.sec}s must set checkpoint: true when a checkpoint question exists at ${cp.sec}s`,
+      });
+    }
+  }
+
+  for (let i = 0; i < markers.length; i += 1) {
+    const marker = markers[i];
+    if (marker.checkpoint && !seenCheckpointSecs.has(marker.sec)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['markers', i, 'checkpoint'],
+        message: `Marker at ${marker.sec}s sets checkpoint: true, but no checkpoint question exists at ${marker.sec}s`,
+      });
+    }
+  }
+
+  if (markers.length + missingCheckpointMarkers > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['markers'],
+      message:
+        'Total stored video markers (including auto-generated checkpoint markers) cannot exceed 100',
+    });
+  }
+
+  if (durationSeconds > 0 && startSec > durationSeconds) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['startSec'],
+      message: 'startSec cannot exceed durationSeconds',
+    });
+  }
+}
+
 const videoSchema = z
   .object({
     title: safeText(0, 200, 'Video title').optional().default(''),
@@ -267,89 +357,28 @@ const videoSchema = z
     checkpoints: z.array(checkpointQuestionSchema).max(50).optional().default([]),
   })
   .strict()
-  .superRefine((video, ctx) => {
-    const seenMarkerSecs = new Set();
-    for (let i = 0; i < video.markers.length; i += 1) {
-      const marker = video.markers[i];
-      if (seenMarkerSecs.has(marker.sec)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['markers', i, 'sec'],
-          message: `Duplicate marker timestamp (${marker.sec}s)`,
-        });
-      }
-      seenMarkerSecs.add(marker.sec);
+  .superRefine(validateVideoInvariants);
 
-      if (video.durationSeconds > 0 && marker.sec > video.durationSeconds) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['markers', i, 'sec'],
-          message: `Marker timestamp (${marker.sec}s) cannot exceed video duration (${video.durationSeconds}s)`,
-        });
-      }
-    }
-
-    const seenCheckpointSecs = new Set();
-    let missingCheckpointMarkers = 0;
-
-    for (let i = 0; i < video.checkpoints.length; i += 1) {
-      const cp = video.checkpoints[i];
-      if (seenCheckpointSecs.has(cp.sec)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['checkpoints', i, 'sec'],
-          message: `Duplicate checkpoint timestamp (${cp.sec}s)`,
-        });
-      }
-      seenCheckpointSecs.add(cp.sec);
-
-      if (video.durationSeconds > 0 && cp.sec > video.durationSeconds) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['checkpoints', i, 'sec'],
-          message: `Checkpoint timestamp (${cp.sec}s) cannot exceed video duration (${video.durationSeconds}s)`,
-        });
-      }
-
-      const matchingMarkers = video.markers.filter((m) => m.sec === cp.sec);
-      if (matchingMarkers.length === 0) {
-        missingCheckpointMarkers += 1;
-      } else if (matchingMarkers.some((m) => !m.checkpoint)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['markers'],
-          message: `Marker at ${cp.sec}s must set checkpoint: true when a checkpoint question exists at ${cp.sec}s`,
-        });
-      }
-    }
-
-    for (let i = 0; i < video.markers.length; i += 1) {
-      const marker = video.markers[i];
-      if (marker.checkpoint && !seenCheckpointSecs.has(marker.sec)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['markers', i, 'checkpoint'],
-          message: `Marker at ${marker.sec}s sets checkpoint: true, but no checkpoint question exists at ${marker.sec}s`,
-        });
-      }
-    }
-
-    if (video.markers.length + missingCheckpointMarkers > 100) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['markers'],
-        message:
-          'Total stored video markers (including auto-generated checkpoint markers) cannot exceed 100',
-      });
-    }
-
-    if (video.durationSeconds > 0 && video.startSec > video.durationSeconds) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['startSec'],
-        message: 'startSec cannot exceed durationSeconds',
-      });
-    }
+const updateVideoSchema = z
+  .object({
+    title: safeText(0, 200, 'Video title').optional(),
+    url: videoUrlSchema.optional(),
+    durationSeconds: nonNegativeNumber.optional(),
+    startSec: nonNegativeNumber.optional(),
+    caption: safeText(0, 600, 'Video caption').optional(),
+    code: z.string().max(12000).optional(),
+    captions: z
+      .array(safeText(1, 400, 'Caption line'))
+      .max(200)
+      .optional(),
+    provider: videoProviderEnum.optional(),
+    thumbnailUrl: thumbnailUrlSchema.optional(),
+    markers: z.array(videoMarkerSchema).max(100).optional(),
+    checkpoints: z.array(checkpointQuestionSchema).max(50).optional(),
+  })
+  .strict()
+  .refine((obj) => Object.keys(obj).length > 0, {
+    message: 'Provide at least one video field to update',
   });
 
 const schemas = {
@@ -466,7 +495,7 @@ const schemas = {
         .max(20)
         .optional(),
       resources: z.array(resourceSchema).max(20).optional(),
-      video: videoSchema.optional(),
+      video: updateVideoSchema.optional(),
     })
     .strict()
     .refine((obj) => Object.keys(obj).length > 0, {
@@ -577,6 +606,7 @@ function parseIdempotencyKeyHeader(rawHeader) {
 
 module.exports = {
   UNSAFE_MARKUP_REGEX,
+  videoSchema,
   parseIdempotencyKeyHeader,
   validate,
   schemas,

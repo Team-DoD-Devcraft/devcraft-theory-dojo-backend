@@ -1,6 +1,7 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const { allocateNextId, markArchiveFeatureActive } = require('../models/Counter');
+const { videoSchema } = require('../middleware/validate');
 const { isAnswerMatch } = require('../services/gradingService');
 const {
   parsePagination,
@@ -217,15 +218,61 @@ exports.createLesson = async (req, res, next) => {
   }
 };
 
-// @desc    Update lesson content (lessonId and courseId are immutable)
+function toPlainSubdoc(doc) {
+  if (!doc || typeof doc !== 'object') return {};
+  return typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+}
+
+// @desc    Update lesson content (lessonId and courseId are immutable; partial video updates merge cleanly)
 // @route   PUT /api/lessons/:lessonId
 exports.updateLesson = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
-    const payload = normalizeLessonPayload(req.body);
-    delete payload.lessonId;
-    delete payload.courseId;
+    const existing = await Lesson.findOne({ lessonId });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Lesson not found' });
+    }
 
+    const rawUpdate = { ...req.body };
+    delete rawUpdate.lessonId;
+    delete rawUpdate.courseId;
+
+    if (rawUpdate.video) {
+      const existingVideo = toPlainSubdoc(existing.video);
+      const mergedVideo = {
+        title: existingVideo.title ?? '',
+        url: existingVideo.url ?? '',
+        durationSeconds: existingVideo.durationSeconds ?? 0,
+        startSec: existingVideo.startSec ?? 0,
+        caption: existingVideo.caption ?? '',
+        code: existingVideo.code ?? '',
+        captions: Array.isArray(existingVideo.captions) ? existingVideo.captions : [],
+        provider: existingVideo.provider ?? 'cdn',
+        thumbnailUrl: existingVideo.thumbnailUrl ?? '',
+        markers: Array.isArray(existingVideo.markers)
+          ? existingVideo.markers.map(toPlainSubdoc)
+          : [],
+        checkpoints: Array.isArray(existingVideo.checkpoints)
+          ? existingVideo.checkpoints.map(toPlainSubdoc)
+          : [],
+        ...rawUpdate.video,
+      };
+
+      const checked = videoSchema.safeParse(mergedVideo);
+      if (!checked.success) {
+        return res.status(400).json({
+          success: false,
+          message: checked.error.issues[0]?.message || 'Invalid merged video payload',
+          errors: checked.error.issues.map((issue) => ({
+            path: ['video', ...issue.path].join('.'),
+            message: issue.message,
+          })),
+        });
+      }
+      rawUpdate.video = checked.data;
+    }
+
+    const payload = normalizeLessonPayload(rawUpdate);
     const updated = await Lesson.findOneAndUpdate(
       { lessonId },
       { $set: payload },

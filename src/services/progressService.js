@@ -6,12 +6,16 @@ const PuzzleAttempt = require('../models/PuzzleAttempt');
 const DAY_INDEX_MAP = [6, 0, 1, 2, 3, 4, 5]; // Map UTC getUTCDay() (0=Sun..6=Sat) to M..S (0..6)
 const LESSON_COMPLETION_XP = 50;
 
-function getTodayDateString() {
-  return new Date().toISOString().slice(0, 10);
+function getDateString(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toISOString().slice(0, 10);
+  }
+  return d.toISOString().slice(0, 10);
 }
 
-function getYesterdayDateString() {
-  const d = new Date();
+function getPreviousDateString(isoDate) {
+  const d = new Date(`${isoDate}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
 }
@@ -150,34 +154,51 @@ async function reconcileCurrentLessonByCurriculumOrder(userId, courseId) {
     return null;
   }
 
-  const targetIdx = computeTargetActiveLessonIndex(allLessons, activeLessons, progress);
-  if (targetIdx < 0) {
-    return progress;
-  }
-
-  const targetLessonId = activeLessons[targetIdx].lessonId;
-  if (progress.currentLessonId === targetLessonId) {
-    return progress;
-  }
-
-  await Progress.updateOne(
-    {
-      userId,
-      courseId,
-      currentLessonId: progress.currentLessonId,
-    },
-    {
-      $set: { currentLessonId: targetLessonId },
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const progress = await Progress.findOne({ userId, courseId });
+    if (!progress) {
+      return null;
     }
-  );
+
+    const targetIdx = computeTargetActiveLessonIndex(allLessons, activeLessons, progress);
+    if (targetIdx < 0) {
+      return progress;
+    }
+
+    const targetLessonId = activeLessons[targetIdx].lessonId;
+    if (progress.currentLessonId === targetLessonId) {
+      return progress;
+    }
+
+    const completedSnapshot = Array.isArray(progress.completedLessons)
+      ? [...progress.completedLessons]
+      : [];
+
+    const result = await Progress.updateOne(
+      {
+        userId,
+        courseId,
+        currentLessonId: progress.currentLessonId,
+        completedLessons: completedSnapshot,
+      },
+      {
+        $set: { currentLessonId: targetLessonId },
+      }
+    );
+
+    if (result?.modifiedCount === 1) {
+      return Progress.findOne({ userId, courseId });
+    }
+  }
 
   return Progress.findOne({ userId, courseId });
 }
 
-async function recordDailyActivityAtomically(userId, courseId) {
-  const today = getTodayDateString();
-  const yesterday = getYesterdayDateString();
-  const dayIdx = DAY_INDEX_MAP[new Date().getUTCDay()];
+async function recordDailyActivityAtomically(userId, courseId, activityTimestamp) {
+  const activityDay = getDateString(activityTimestamp);
+  const previousDay = getPreviousDateString(activityDay);
+  const activityDateObj = new Date(`${activityDay}T00:00:00.000Z`);
+  const dayIdx = DAY_INDEX_MAP[activityDateObj.getUTCDay()];
 
   await Progress.updateOne(
     {
@@ -193,16 +214,31 @@ async function recordDailyActivityAtomically(userId, courseId) {
     { $set: { [`weeklyActivity.${dayIdx}.active`]: true } }
   );
 
+  // Advance streak only for the chronologically latest day and never rewind lastActiveDate on late retries
   const continuedStreak = await Progress.findOneAndUpdate(
-    { userId, courseId, lastActiveDate: yesterday },
-    { $set: { lastActiveDate: today }, $inc: { streakDays: 1 } },
+    { userId, courseId, lastActiveDate: previousDay },
+    { $set: { lastActiveDate: activityDay }, $inc: { streakDays: 1 } },
     { new: true }
   );
   if (continuedStreak) return continuedStreak;
 
+  const existing = await Progress.findOne({ userId, courseId });
+  if (existing && existing.lastActiveDate && existing.lastActiveDate > activityDay) {
+    return existing;
+  }
+
   const resetStreak = await Progress.findOneAndUpdate(
-    { userId, courseId, lastActiveDate: { $nin: [today, yesterday] } },
-    { $set: { lastActiveDate: today, streakDays: 1 } },
+    {
+      userId,
+      courseId,
+      lastActiveDate: { $nin: [activityDay, previousDay] },
+      $or: [
+        { lastActiveDate: { $exists: false } },
+        { lastActiveDate: '' },
+        { lastActiveDate: { $lt: activityDay } },
+      ],
+    },
+    { $set: { lastActiveDate: activityDay, streakDays: 1 } },
     { new: true }
   );
   if (resetStreak) return resetStreak;
@@ -354,7 +390,7 @@ async function finalizePendingAttemptAtomically(user, attemptDoc) {
   }
 
   await reconcileCurrentLessonByCurriculumOrder(userId, courseId);
-  const freshProgress = await recordDailyActivityAtomically(userId, courseId);
+  const freshProgress = await recordDailyActivityAtomically(userId, courseId, attemptDoc.createdAt);
 
   const finalized = await PuzzleAttempt.findOneAndUpdate(
     { _id: attemptDoc._id, status: 'pending' },
