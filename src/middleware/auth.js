@@ -53,6 +53,15 @@ async function requireAuth(req, res, next) {
   return next();
 }
 
+function hasPermission(user, ...requiredPermissions) {
+  if (!user) return false;
+  const userPermissions = new Set(user.permissions || []);
+  return (
+    userPermissions.has('*') ||
+    requiredPermissions.every((permission) => userPermissions.has(permission))
+  );
+}
+
 function requirePermission(...requiredPermissions) {
   return (req, res, next) => {
     if (!req.user) {
@@ -62,12 +71,7 @@ function requirePermission(...requiredPermissions) {
       });
     }
 
-    const userPermissions = new Set(req.user.permissions || []);
-    const hasAccess =
-      userPermissions.has('*') ||
-      requiredPermissions.every((permission) => userPermissions.has(permission));
-
-    if (!hasAccess) {
+    if (!hasPermission(req.user, ...requiredPermissions)) {
       return res.status(403).json({
         success: false,
         message: `Forbidden: missing required permission (${requiredPermissions.join(', ')})`,
@@ -78,4 +82,16 @@ function requirePermission(...requiredPermissions) {
   };
 }
 
-module.exports = { requireAuth, requirePermission };
+function requireArchivingEnabled(_req, res, next) {
+  const { enableContentArchiving } = getEnvConfig();
+  if (!enableContentArchiving) {
+    return res.status(503).json({
+      success: false,
+      message:
+        'Content archive mutations are temporarily disabled until all archive-unaware reader instances are drained.',
+    });
+  }
+  return next();
+}
+
+module.exports = { requireAuth, requirePermission, hasPermission, requireArchivingEnabled };

@@ -72,6 +72,7 @@ app.get('/api/ready', (req, res) => {
 
 // 7. Core Domain Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/admin/courses', courseRoutes.adminRouter);
 app.use('/api/courses', courseRoutes);
 app.use('/api/lessons', lessonRoutes);
 app.use('/api/puzzles', puzzleRoutes);

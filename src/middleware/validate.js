@@ -157,7 +157,13 @@ const newCourseSlugSchema = z
     message: 'courseId "admin" is reserved and cannot be used as a course slug',
   });
 
-const courseIdLookupSchema = safeText(1, 120, 'courseId');
+const IDEMPOTENCY_KEY_REGEX = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+const courseIdLookupSchema = z
+  .string({ required_error: 'courseId is required' })
+  .trim()
+  .min(1, 'courseId is required')
+  .max(120, 'courseId cannot exceed 120 characters');
 
 const paginationFields = {
   page: positiveInt.optional().default(1),
@@ -427,7 +433,6 @@ const schemas = {
 
   createLessonBody: z
     .object({
-      lessonId: positiveInt.optional(),
       courseId: courseIdLookupSchema,
       title: safeText(1, 160, 'Lesson title'),
       level: levelEnum.optional(),
@@ -448,7 +453,6 @@ const schemas = {
 
   updateLessonBody: z
     .object({
-      courseId: courseIdLookupSchema.optional(),
       title: safeText(1, 160, 'Lesson title').optional(),
       level: levelEnum.optional(),
       minutes: positiveInt.optional(),
@@ -488,7 +492,6 @@ const schemas = {
 
   createPuzzleBody: z
     .object({
-      puzzleId: positiveInt.optional(),
       courseId: courseIdLookupSchema,
       lessonId: positiveInt,
       order: positiveInt.optional().default(1),
@@ -509,8 +512,6 @@ const schemas = {
 
   updatePuzzleBody: z
     .object({
-      courseId: courseIdLookupSchema.optional(),
-      lessonId: positiveInt.optional(),
       order: positiveInt.optional(),
       topic: safeText(1, 120, 'Puzzle topic').optional(),
       prompt: safeText(1, 500, 'Puzzle prompt').optional(),
@@ -559,8 +560,24 @@ const schemas = {
     .strict(),
 };
 
+function parseIdempotencyKeyHeader(rawHeader) {
+  if (rawHeader === undefined || rawHeader === null || rawHeader === '') {
+    return { valid: true, key: null };
+  }
+  const trimmed = String(rawHeader).trim();
+  if (!IDEMPOTENCY_KEY_REGEX.test(trimmed)) {
+    return {
+      valid: false,
+      message:
+        'X-Idempotency-Key must be 1-128 characters using letters, numbers, dots, underscores, colons, or hyphens',
+    };
+  }
+  return { valid: true, key: trimmed };
+}
+
 module.exports = {
   UNSAFE_MARKUP_REGEX,
+  parseIdempotencyKeyHeader,
   validate,
   schemas,
 };

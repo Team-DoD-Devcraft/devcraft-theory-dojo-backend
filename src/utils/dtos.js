@@ -1,3 +1,5 @@
+const { hasPermission } = require('../middleware/auth');
+
 function parsePagination(query = {}) {
   const page = Number(query.page) || 1;
   const limit = Number(query.limit) || 50;
@@ -141,6 +143,17 @@ function toAdminLessonDto(lessonDoc) {
   };
 }
 
+function toLessonMutationDto(lessonDoc, user) {
+  const canReadSecrets = hasPermission(user, 'lesson:read:admin');
+  return {
+    ...buildLessonBaseDto(lessonDoc, { includeSecrets: canReadSecrets }),
+    isArchived: Boolean(lessonDoc.isArchived),
+    archivedAt: lessonDoc.archivedAt || null,
+    createdAt: lessonDoc.createdAt || null,
+    updatedAt: lessonDoc.updatedAt || null,
+  };
+}
+
 function toPuzzleDto(puzzleDoc) {
   // Explicitly omit answers and explanation from pre-submission learner responses
   return {
@@ -168,6 +181,26 @@ function toAdminPuzzleDto(puzzleDoc) {
     createdAt: puzzleDoc.createdAt || null,
     updatedAt: puzzleDoc.updatedAt || null,
   };
+}
+
+function toPuzzleMutationDto(puzzleDoc, user) {
+  const base = {
+    ...toPuzzleDto(puzzleDoc),
+    isArchived: Boolean(puzzleDoc.isArchived),
+    archivedAt: puzzleDoc.archivedAt || null,
+    createdAt: puzzleDoc.createdAt || null,
+    updatedAt: puzzleDoc.updatedAt || null,
+  };
+
+  if (hasPermission(user, 'puzzle:read:admin')) {
+    return {
+      ...base,
+      answers: Array.isArray(puzzleDoc.answers) ? [...puzzleDoc.answers] : [],
+      explanation: puzzleDoc.explanation || '',
+    };
+  }
+
+  return base;
 }
 
 function toProgressDto({ progress, courseId, defaultWeek, insight, progressLessons }) {
@@ -199,7 +232,9 @@ module.exports = {
   toAdminCourseDto,
   toLessonDto,
   toAdminLessonDto,
+  toLessonMutationDto,
   toPuzzleDto,
   toAdminPuzzleDto,
+  toPuzzleMutationDto,
   toProgressDto,
 };

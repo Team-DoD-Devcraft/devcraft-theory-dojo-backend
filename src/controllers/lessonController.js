@@ -1,14 +1,13 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
-const Puzzle = require('../models/Puzzle');
-const PuzzleAttempt = require('../models/PuzzleAttempt');
-const { allocateNextId, syncCounterFloor } = require('../models/Counter');
+const { allocateNextId, markArchiveFeatureActive } = require('../models/Counter');
 const { isAnswerMatch } = require('../services/gradingService');
 const {
   parsePagination,
   formatPaginatedResponse,
   toLessonDto,
   toAdminLessonDto,
+  toLessonMutationDto,
 } = require('../utils/dtos');
 
 function normalizeLessonPayload(rawPayload) {
@@ -45,23 +44,6 @@ async function isActiveCourse(courseId) {
   });
   return Boolean(exists);
 }
-
-async function resolveNextActiveLessonId(courseId, currentLessonDoc) {
-  const nextActive = await Lesson.findOne({
-    courseId,
-    isArchived: { $ne: true },
-    $or: [
-      { order: { $gt: currentLessonDoc.order } },
-      { order: currentLessonDoc.order, lessonId: { $gt: currentLessonDoc.lessonId } },
-    ],
-  })
-    .sort({ order: 1, lessonId: 1 })
-    .select('lessonId');
-
-  return nextActive ? nextActive.lessonId : currentLessonDoc.lessonId;
-}
-
-exports.resolveNextActiveLessonId = resolveNextActiveLessonId;
 
 // @desc    Get active lessons for active courses (optionally filtered by courseId & level)
 // @route   GET /api/lessons?courseId=react-fundamentals&level=Beginner&page=1&limit=50
@@ -141,7 +123,10 @@ exports.getLessonById = async (req, res, next) => {
     const nextDoc = await Lesson.findOne({
       courseId: lessonDoc.courseId,
       isArchived: { $ne: true },
-      order: { $gt: lessonDoc.order },
+      $or: [
+        { order: { $gt: lessonDoc.order } },
+        { order: lessonDoc.order, lessonId: { $gt: lessonDoc.lessonId } },
+      ],
     })
       .sort({ order: 1, lessonId: 1 })
       .select('lessonId title minutes order');
@@ -206,7 +191,7 @@ exports.verifyCheckpoint = async (req, res, next) => {
   }
 };
 
-// @desc    Create new lesson (auto-allocates lessonId via Counter if omitted)
+// @desc    Create new lesson (server-side Counter ID allocation; secrets gated on lesson:read:admin)
 // @route   POST /api/lessons
 exports.createLesson = async (req, res, next) => {
   try {
@@ -216,67 +201,44 @@ exports.createLesson = async (req, res, next) => {
     }
 
     const payload = normalizeLessonPayload(req.body);
-    const explicitIdProvided = payload.lessonId !== undefined;
+    delete payload.lessonId;
 
-    if (explicitIdProvided) {
-      const existingLesson = await Lesson.exists({ lessonId: payload.lessonId });
-      if (existingLesson) {
-        return res.status(409).json({
-          success: false,
-          message: 'Resource with this identifier already exists.',
-        });
-      }
-      await syncCounterFloor('lessonId', payload.lessonId);
-    } else {
-      const highestLesson = await Lesson.findOne().sort({ lessonId: -1 }).select('lessonId');
-      payload.lessonId = await allocateNextId('lessonId', highestLesson?.lessonId || 0);
-    }
+    const highestLesson = await Lesson.findOne().sort({ lessonId: -1 }).select('lessonId');
+    payload.lessonId = await allocateNextId('lessonId', highestLesson?.lessonId || 0);
 
     const lesson = await Lesson.create(payload);
 
-    return res.status(201).json({ success: true, data: toAdminLessonDto(lesson) });
+    return res.status(201).json({
+      success: true,
+      data: toLessonMutationDto(lesson, req.user),
+    });
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Update lesson content (lessonId is immutable)
+// @desc    Update lesson content (lessonId and courseId are immutable)
 // @route   PUT /api/lessons/:lessonId
 exports.updateLesson = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
-    const existing = await Lesson.findOne({ lessonId });
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Lesson not found' });
-    }
-
-    if (req.body.courseId && req.body.courseId !== existing.courseId) {
-      const parentCourseExists = await Course.exists({ courseId: req.body.courseId });
-      if (!parentCourseExists) {
-        return res.status(404).json({ success: false, message: 'Parent course not found' });
-      }
-
-      const [hasDependentPuzzles, hasHistoricalAttempts] = await Promise.all([
-        Puzzle.exists({ lessonId }),
-        PuzzleAttempt.exists({ lessonId, courseId: existing.courseId }),
-      ]);
-      if (hasDependentPuzzles || hasHistoricalAttempts) {
-        return res.status(409).json({
-          success: false,
-          message:
-            'Cannot move lesson to another course while dependent puzzles or attempts exist.',
-        });
-      }
-    }
-
     const payload = normalizeLessonPayload(req.body);
+    delete payload.lessonId;
+    delete payload.courseId;
+
     const updated = await Lesson.findOneAndUpdate(
       { lessonId },
       { $set: payload },
       { new: true, runValidators: true }
     );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Lesson not found' });
+    }
 
-    return res.status(200).json({ success: true, data: toAdminLessonDto(updated) });
+    return res.status(200).json({
+      success: true,
+      data: toLessonMutationDto(updated, req.user),
+    });
   } catch (error) {
     return next(error);
   }
@@ -292,13 +254,18 @@ exports.archiveLesson = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
 
+    await markArchiveFeatureActive();
+
     if (!lesson.isArchived) {
       lesson.isArchived = true;
       lesson.archivedAt = new Date();
       await lesson.save();
     }
 
-    return res.status(200).json({ success: true, data: toAdminLessonDto(lesson) });
+    return res.status(200).json({
+      success: true,
+      data: toLessonMutationDto(lesson, req.user),
+    });
   } catch (error) {
     return next(error);
   }
@@ -320,7 +287,10 @@ exports.restoreLesson = async (req, res, next) => {
       await lesson.save();
     }
 
-    return res.status(200).json({ success: true, data: toAdminLessonDto(lesson) });
+    return res.status(200).json({
+      success: true,
+      data: toLessonMutationDto(lesson, req.user),
+    });
   } catch (error) {
     return next(error);
   }

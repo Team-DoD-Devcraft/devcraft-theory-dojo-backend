@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const adminRouter = express.Router();
 const {
   getAllCourses,
   getAdminCourses,
@@ -9,8 +10,17 @@ const {
   archiveCourse,
   restoreCourse,
 } = require('../controllers/courseController');
-const { requireAuth, requirePermission } = require('../middleware/auth');
+const { requireAuth, requirePermission, requireArchivingEnabled } = require('../middleware/auth');
 const { validate, schemas } = require('../middleware/validate');
+
+adminRouter
+  .route('/')
+  .get(
+    requireAuth,
+    requirePermission('course:read:admin'),
+    validate({ query: schemas.adminCoursesQuery }),
+    getAdminCourses
+  );
 
 router
   .route('/')
@@ -20,15 +30,6 @@ router
     requirePermission('course:create'),
     validate({ body: schemas.createCourseBody }),
     createCourse
-  );
-
-router
-  .route('/admin')
-  .get(
-    requireAuth,
-    requirePermission('course:read:admin'),
-    validate({ query: schemas.adminCoursesQuery }),
-    getAdminCourses
   );
 
 router
@@ -46,6 +47,7 @@ router
   .patch(
     requireAuth,
     requirePermission('course:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.courseIdParam }),
     archiveCourse
   );
@@ -55,8 +57,11 @@ router
   .patch(
     requireAuth,
     requirePermission('course:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.courseIdParam }),
     restoreCourse
   );
+
+router.adminRouter = adminRouter;
 
 module.exports = router;

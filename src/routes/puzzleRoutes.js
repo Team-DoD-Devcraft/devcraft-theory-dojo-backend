@@ -11,7 +11,7 @@ const {
   restorePuzzle,
   submitPuzzleBatch,
 } = require('../controllers/puzzleController');
-const { requireAuth, requirePermission } = require('../middleware/auth');
+const { requireAuth, requirePermission, requireArchivingEnabled } = require('../middleware/auth');
 const { validate, schemas } = require('../middleware/validate');
 const { submissionRateLimiter } = require('../middleware/rateLimiters');
 
@@ -67,6 +67,7 @@ router
   .patch(
     requireAuth,
     requirePermission('puzzle:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.puzzleIdParam }),
     archivePuzzle
   );
@@ -76,6 +77,7 @@ router
   .patch(
     requireAuth,
     requirePermission('puzzle:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.puzzleIdParam }),
     restorePuzzle
   );

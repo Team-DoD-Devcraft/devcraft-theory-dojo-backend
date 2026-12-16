@@ -11,7 +11,7 @@ const {
   archiveLesson,
   restoreLesson,
 } = require('../controllers/lessonController');
-const { requireAuth, requirePermission } = require('../middleware/auth');
+const { requireAuth, requirePermission, requireArchivingEnabled } = require('../middleware/auth');
 const { validate, schemas } = require('../middleware/validate');
 const { submissionRateLimiter } = require('../middleware/rateLimiters');
 
@@ -58,6 +58,7 @@ router
   .patch(
     requireAuth,
     requirePermission('lesson:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.lessonIdParam }),
     archiveLesson
   );
@@ -67,6 +68,7 @@ router
   .patch(
     requireAuth,
     requirePermission('lesson:archive'),
+    requireArchivingEnabled,
     validate({ params: schemas.lessonIdParam }),
     restoreLesson
   );

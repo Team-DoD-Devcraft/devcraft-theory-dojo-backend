@@ -1,5 +1,6 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
+const { markArchiveFeatureActive } = require('../models/Counter');
 const {
   parsePagination,
   formatPaginatedResponse,
@@ -37,6 +38,14 @@ async function countActiveLessonsForCourse(courseId) {
   });
 }
 
+async function safeCountActiveLessonsPostCommit(courseId, fallback = 0) {
+  try {
+    return await countActiveLessonsForCourse(courseId);
+  } catch {
+    return fallback;
+  }
+}
+
 // @desc    Get all active curriculum courses for learners (paginated)
 // @route   GET /api/courses?page=1&limit=50
 exports.getAllCourses = async (req, res, next) => {
@@ -61,7 +70,7 @@ exports.getAllCourses = async (req, res, next) => {
 };
 
 // @desc    Get all courses for Admin Studio (including archived when requested)
-// @route   GET /api/courses/admin?includeArchived=true&page=1&limit=50
+// @route   GET /api/admin/courses?includeArchived=true&page=1&limit=50
 exports.getAdminCourses = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query);
@@ -107,7 +116,7 @@ exports.getCourseById = async (req, res, next) => {
 exports.createCourse = async (req, res, next) => {
   try {
     const course = await Course.create(req.body);
-    const activeTotalLessons = await countActiveLessonsForCourse(course.courseId);
+    const activeTotalLessons = await safeCountActiveLessonsPostCommit(course.courseId, 0);
     return res
       .status(201)
       .json({ success: true, data: toAdminCourseDto(course, activeTotalLessons) });
@@ -129,7 +138,10 @@ exports.updateCourse = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Course not found' });
     }
 
-    const activeTotalLessons = await countActiveLessonsForCourse(course.courseId);
+    const activeTotalLessons = await safeCountActiveLessonsPostCommit(
+      course.courseId,
+      course.totalLessons || 0
+    );
     return res
       .status(200)
       .json({ success: true, data: toAdminCourseDto(course, activeTotalLessons) });
@@ -147,13 +159,18 @@ exports.archiveCourse = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Course not found' });
     }
 
+    await markArchiveFeatureActive();
+
     if (!course.isArchived) {
       course.isArchived = true;
       course.archivedAt = new Date();
       await course.save();
     }
 
-    const activeTotalLessons = await countActiveLessonsForCourse(course.courseId);
+    const activeTotalLessons = await safeCountActiveLessonsPostCommit(
+      course.courseId,
+      course.totalLessons || 0
+    );
     return res
       .status(200)
       .json({ success: true, data: toAdminCourseDto(course, activeTotalLessons) });
@@ -177,7 +194,10 @@ exports.restoreCourse = async (req, res, next) => {
       await course.save();
     }
 
-    const activeTotalLessons = await countActiveLessonsForCourse(course.courseId);
+    const activeTotalLessons = await safeCountActiveLessonsPostCommit(
+      course.courseId,
+      course.totalLessons || 0
+    );
     return res
       .status(200)
       .json({ success: true, data: toAdminCourseDto(course, activeTotalLessons) });
