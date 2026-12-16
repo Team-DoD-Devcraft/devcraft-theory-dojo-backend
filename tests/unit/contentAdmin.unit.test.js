@@ -106,9 +106,18 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       attempts: [],
     };
 
+    jest.spyOn(Counter, 'findOne').mockImplementation(async (filter = {}) => {
+      const id = filter._id;
+      if (!store.counters.has(id)) return null;
+      return { _id: id, seq: store.counters.get(id) };
+    });
+
     jest.spyOn(Counter, 'findOneAndUpdate').mockImplementation(async (filter, update) => {
       const id = filter._id;
       const current = store.counters.get(id) || 0;
+      if (filter.seq?.$lt !== undefined && current >= filter.seq.$lt) {
+        return null;
+      }
       let next = current;
       if (update.$max && typeof update.$max.seq === 'number') {
         next = Math.max(current, update.$max.seq);
@@ -258,6 +267,10 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
         true
       )
     );
+    jest.spyOn(Puzzle, 'exists').mockImplementation(async (filter = {}) => {
+      const match = store.puzzles.find((p) => matchesFilter(p, filter));
+      return match ? { _id: match._id } : null;
+    });
     jest.spyOn(Puzzle, 'create').mockImplementation(async (payload) => {
       if (store.puzzles.some((p) => p.puzzleId === payload.puzzleId)) {
         const dup = new Error(
@@ -356,6 +369,10 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       .mockImplementation((filter = {}) =>
         makeChainableQuery(store.attempts.filter((a) => matchesFilter(a, filter)))
       );
+    jest.spyOn(PuzzleAttempt, 'exists').mockImplementation(async (filter = {}) => {
+      const match = store.attempts.find((a) => matchesFilter(a, filter));
+      return match ? { _id: match._id } : null;
+    });
   });
 
   afterEach(() => {
@@ -579,6 +596,93 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
     });
     const nextAllocated = await allocateNextId('puzzleId', 1);
     expect(nextAllocated).toBe(2);
+
+    // Verify Counter safe integer upper-bound guard
+    await expect(allocateNextId('puzzleId', Number.MAX_SAFE_INTEGER)).rejects.toThrow(
+      /exhausted safe integer bound/
+    );
+  });
+
+  it('should block cross-course lesson moves when dependent puzzles exist and advance currentLessonId by active order', async () => {
+    const adminToken = mintToken({
+      sub: 'admin-1',
+      email: 'admin@devcraft.io',
+      role: 'admin',
+      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
+    });
+    const learnerToken = mintToken({
+      sub: 'learner-order-1',
+      email: 'order@devcraft.io',
+    });
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ courseId: 'course-a', title: 'Course A' })
+      .expect(201);
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ courseId: 'course-b', title: 'Course B' })
+      .expect(201);
+
+    await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ lessonId: 1, courseId: 'course-a', title: 'Lesson 1', minutes: 5, order: 1 })
+      .expect(201);
+    await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ lessonId: 2, courseId: 'course-a', title: 'Lesson 2', minutes: 5, order: 2 })
+      .expect(201);
+    await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ lessonId: 3, courseId: 'course-a', title: 'Lesson 3', minutes: 5, order: 3 })
+      .expect(201);
+
+    await request(app)
+      .post('/api/puzzles')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        puzzleId: 500,
+        courseId: 'course-a',
+        lessonId: 2,
+        topic: 'Scope',
+        prompt: 'Declare const',
+        instruction: 'Use const',
+        code: '__BLANK__ x = 1;',
+        answers: ['const'],
+      })
+      .expect(201);
+
+    // Moving Lesson 2 to course-b is rejected with 409 because Puzzle 500 depends on it
+    await request(app)
+      .put('/api/lessons/2')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ courseId: 'course-b' })
+      .expect(409);
+
+    // Title-only update on Lesson 2 still succeeds cleanly
+    await request(app)
+      .put('/api/lessons/2')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title: 'Lesson 2 Updated' })
+      .expect(200);
+
+    // Archive Lesson 1 (active count becomes 2), then complete Lesson 2 -> nextLessonId must be 3 (not 2!)
+    await request(app)
+      .patch('/api/lessons/1/archive')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const completed = await request(app)
+      .post('/api/progress/complete-lesson')
+      .set('Authorization', `Bearer ${learnerToken}`)
+      .send({ courseId: 'course-a', lessonId: 2 })
+      .expect(200);
+    expect(completed.body.data.currentLessonId).toBe(3);
   });
 
   it('should enforce non-destructive parent-child archive & restore semantics while preserving historical learner progress', async () => {

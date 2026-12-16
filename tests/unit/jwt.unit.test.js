@@ -131,8 +131,8 @@ describe('JWT Asymmetric Verification & Env Validation (Unit)', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('should enforce startup validation and disable dev token minting in both staging and production', () => {
-    for (const deployedEnv of ['staging', 'production']) {
+  it('should enforce startup validation and disable dev token minting outside development and test', () => {
+    for (const deployedEnv of ['staging', 'production', 'preview']) {
       process.env.NODE_ENV = deployedEnv;
       delete process.env.MONGO_URI;
       delete process.env.CLIENT_URL;
@@ -143,6 +143,30 @@ describe('JWT Asymmetric Verification & Env Validation (Unit)', () => {
       expect(() => signDevToken({ sub: 'u-1', email: 'a@b.com' })).toThrow(/disabled/);
       expect(() => generateLocalDevAdminToken()).toThrow(/disabled/);
     }
+  });
+
+  it('should require a matching configured local RSA keypair for CLI server-verifiable dev admin tokens', () => {
+    process.env.NODE_ENV = 'development';
+    delete process.env.JWT_PRIVATE_KEY;
+    delete process.env.JWT_PUBLIC_KEY;
+    delete process.env.JWKS_URI;
+
+    expect(() => generateLocalDevAdminToken({ requireServerVerifiableKey: true })).toThrow(
+      /JWT_PRIVATE_KEY and JWT_PUBLIC_KEY/
+    );
+
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    process.env.JWT_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    process.env.JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' });
+
+    const minted = generateLocalDevAdminToken({ requireServerVerifiableKey: true });
+    expect(minted.usesConfiguredKeyPair).toBe(true);
+    expect(verifyTokenWithPublicKey(minted.token, publicKey)?.role).toBe('admin');
+
+    process.env.JWKS_URI = 'https://auth.devcraft.example.com/.well-known/jwks.json';
+    expect(() => generateLocalDevAdminToken({ requireServerVerifiableKey: true })).toThrow(
+      /JWKS_URI/
+    );
   });
 
   it('should reject tokens missing immutable sub claim in staging and production', async () => {

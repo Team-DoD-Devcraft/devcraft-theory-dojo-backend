@@ -1,6 +1,7 @@
 const Lesson = require('../models/Lesson');
 const Course = require('../models/Course');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
+const { resolveNextActiveLessonId } = require('./lessonController');
 const {
   getOrCreateProgress,
   completeLessonAtomically,
@@ -111,19 +112,19 @@ exports.completeLesson = async (req, res, next) => {
     const parsedLessonId = Number(req.body.lessonId);
     const courseId = req.body.courseId || 'react-fundamentals';
 
-    const [courseActive, lessonActive] = await Promise.all([
+    const [courseActive, activeLesson] = await Promise.all([
       Course.exists({ courseId, isArchived: { $ne: true } }),
-      Lesson.exists({ lessonId: parsedLessonId, courseId, isArchived: { $ne: true } }),
+      Lesson.findOne({
+        lessonId: parsedLessonId,
+        courseId,
+        isArchived: { $ne: true },
+      }).select('lessonId order'),
     ]);
-    if (!courseActive || !lessonActive) {
+    if (!courseActive || !activeLesson) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
 
-    const totalLessonsInCourse = await Lesson.countDocuments({
-      courseId,
-      isArchived: { $ne: true },
-    });
-    const nextLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
+    const nextLessonId = await resolveNextActiveLessonId(courseId, activeLesson);
 
     const { progress, xpAwarded } = await completeLessonAtomically({
       user: req.user,

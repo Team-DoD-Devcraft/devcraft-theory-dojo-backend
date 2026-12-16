@@ -4,6 +4,7 @@ const { getEnvConfig } = require('../config/env');
 const UNSAFE_MARKUP_REGEX =
   /<\s*\/?\s*(?:iframe|script|object|embed)\b|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i;
 const COURSE_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RESERVED_COURSE_SLUGS = new Set(['admin']);
 const SUBKEY_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
 function formatZodIssues(error) {
@@ -133,7 +134,8 @@ function buildUrlSchema({ kind, requireApprovedVideoHost = false }) {
 const positiveInt = z.coerce
   .number({ invalid_type_error: 'Must be a valid positive integer' })
   .int('Must be an integer')
-  .min(1, 'Must be greater than or equal to 1');
+  .min(1, 'Must be greater than or equal to 1')
+  .max(Number.MAX_SAFE_INTEGER, 'Exceeds maximum safe integer');
 
 const nonNegativeNumber = z
   .number({ invalid_type_error: 'Must be a valid non-negative number' })
@@ -144,13 +146,18 @@ const levelEnum = z.enum(['Beginner', 'Intermediate', 'Advanced']);
 const toneEnum = z.enum(['primary', 'tip', 'violet', 'success']);
 const videoProviderEnum = z.enum(['cloudinary', 's3', 'youtube', 'vimeo', 'cdn']);
 
-const courseSlugSchema = z
+const newCourseSlugSchema = z
   .string({ required_error: 'courseId is required' })
   .trim()
   .toLowerCase()
   .min(2, 'courseId must be at least 2 characters')
   .max(80, 'courseId cannot exceed 80 characters')
-  .regex(COURSE_SLUG_REGEX, 'courseId must be lowercase kebab-case (e.g. react-fundamentals)');
+  .regex(COURSE_SLUG_REGEX, 'courseId must be lowercase kebab-case (e.g. react-fundamentals)')
+  .refine((slug) => !RESERVED_COURSE_SLUGS.has(slug), {
+    message: 'courseId "admin" is reserved and cannot be used as a course slug',
+  });
+
+const courseIdLookupSchema = safeText(1, 120, 'courseId');
 
 const paginationFields = {
   page: positiveInt.optional().default(1),
@@ -255,7 +262,30 @@ const videoSchema = z
   })
   .strict()
   .superRefine((video, ctx) => {
+    const seenMarkerSecs = new Set();
+    for (let i = 0; i < video.markers.length; i += 1) {
+      const marker = video.markers[i];
+      if (seenMarkerSecs.has(marker.sec)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['markers', i, 'sec'],
+          message: `Duplicate marker timestamp (${marker.sec}s)`,
+        });
+      }
+      seenMarkerSecs.add(marker.sec);
+
+      if (video.durationSeconds > 0 && marker.sec > video.durationSeconds) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['markers', i, 'sec'],
+          message: `Marker timestamp (${marker.sec}s) cannot exceed video duration (${video.durationSeconds}s)`,
+        });
+      }
+    }
+
     const seenCheckpointSecs = new Set();
+    let missingCheckpointMarkers = 0;
+
     for (let i = 0; i < video.checkpoints.length; i += 1) {
       const cp = video.checkpoints[i];
       if (seenCheckpointSecs.has(cp.sec)) {
@@ -275,8 +305,10 @@ const videoSchema = z
         });
       }
 
-      const matchingMarker = video.markers.find((m) => m.sec === cp.sec);
-      if (matchingMarker && !matchingMarker.checkpoint) {
+      const matchingMarkers = video.markers.filter((m) => m.sec === cp.sec);
+      if (matchingMarkers.length === 0) {
+        missingCheckpointMarkers += 1;
+      } else if (matchingMarkers.some((m) => !m.checkpoint)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['markers'],
@@ -285,22 +317,32 @@ const videoSchema = z
       }
     }
 
+    for (let i = 0; i < video.markers.length; i += 1) {
+      const marker = video.markers[i];
+      if (marker.checkpoint && !seenCheckpointSecs.has(marker.sec)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['markers', i, 'checkpoint'],
+          message: `Marker at ${marker.sec}s sets checkpoint: true, but no checkpoint question exists at ${marker.sec}s`,
+        });
+      }
+    }
+
+    if (video.markers.length + missingCheckpointMarkers > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['markers'],
+        message:
+          'Total stored video markers (including auto-generated checkpoint markers) cannot exceed 100',
+      });
+    }
+
     if (video.durationSeconds > 0 && video.startSec > video.durationSeconds) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['startSec'],
         message: 'startSec cannot exceed durationSeconds',
       });
-    }
-
-    for (let i = 0; i < video.markers.length; i += 1) {
-      if (video.durationSeconds > 0 && video.markers[i].sec > video.durationSeconds) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['markers', i, 'sec'],
-          message: `Marker timestamp (${video.markers[i].sec}s) cannot exceed video duration (${video.durationSeconds}s)`,
-        });
-      }
     }
   });
 
@@ -325,12 +367,12 @@ const schemas = {
   }),
 
   courseIdParam: z.object({
-    courseId: courseSlugSchema,
+    courseId: courseIdLookupSchema,
   }),
 
   createCourseBody: z
     .object({
-      courseId: courseSlugSchema,
+      courseId: newCourseSlugSchema,
       title: safeText(2, 160, 'Course title'),
       description: safeText(0, 1000, 'Course description').optional(),
       level: levelEnum.optional(),
@@ -358,13 +400,13 @@ const schemas = {
   }),
 
   lessonsQuery: z.object({
-    courseId: courseSlugSchema.optional(),
+    courseId: courseIdLookupSchema.optional(),
     level: levelEnum.optional(),
     ...paginationFields,
   }),
 
   adminLessonsQuery: z.object({
-    courseId: courseSlugSchema.optional(),
+    courseId: courseIdLookupSchema.optional(),
     level: levelEnum.optional(),
     includeArchived: includeArchivedField,
     ...paginationFields,
@@ -379,14 +421,14 @@ const schemas = {
         .string({ required_error: 'Answer cannot be empty' })
         .trim()
         .min(1, 'Answer cannot be empty')
-        .max(300),
+        .max(2000),
     })
     .strict(),
 
   createLessonBody: z
     .object({
       lessonId: positiveInt.optional(),
-      courseId: courseSlugSchema,
+      courseId: courseIdLookupSchema,
       title: safeText(1, 160, 'Lesson title'),
       level: levelEnum.optional(),
       minutes: positiveInt,
@@ -406,7 +448,7 @@ const schemas = {
 
   updateLessonBody: z
     .object({
-      courseId: courseSlugSchema.optional(),
+      courseId: courseIdLookupSchema.optional(),
       title: safeText(1, 160, 'Lesson title').optional(),
       level: levelEnum.optional(),
       minutes: positiveInt.optional(),
@@ -428,13 +470,13 @@ const schemas = {
     }),
 
   puzzlesQuery: z.object({
-    courseId: courseSlugSchema.optional(),
+    courseId: courseIdLookupSchema.optional(),
     lessonId: positiveInt.optional(),
     ...paginationFields,
   }),
 
   adminPuzzlesQuery: z.object({
-    courseId: courseSlugSchema.optional(),
+    courseId: courseIdLookupSchema.optional(),
     lessonId: positiveInt.optional(),
     includeArchived: includeArchivedField,
     ...paginationFields,
@@ -447,7 +489,7 @@ const schemas = {
   createPuzzleBody: z
     .object({
       puzzleId: positiveInt.optional(),
-      courseId: courseSlugSchema,
+      courseId: courseIdLookupSchema,
       lessonId: positiveInt,
       order: positiveInt.optional().default(1),
       topic: safeText(1, 120, 'Puzzle topic'),
@@ -467,7 +509,7 @@ const schemas = {
 
   updatePuzzleBody: z
     .object({
-      courseId: courseSlugSchema.optional(),
+      courseId: courseIdLookupSchema.optional(),
       lessonId: positiveInt.optional(),
       order: positiveInt.optional(),
       topic: safeText(1, 120, 'Puzzle topic').optional(),
@@ -492,7 +534,7 @@ const schemas = {
   submitPuzzleBatchBody: z
     .object({
       lessonId: positiveInt,
-      courseId: courseSlugSchema.optional().default('react-fundamentals'),
+      courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
       answers: z
         .record(z.string(), z.string())
         .refine(
@@ -504,7 +546,7 @@ const schemas = {
     .strict(),
 
   progressQuery: z.object({
-    courseId: courseSlugSchema.optional().default('react-fundamentals'),
+    courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
     userId: z.string().trim().max(160).optional(),
     userEmail: z.string().trim().max(160).optional(),
   }),
@@ -512,7 +554,7 @@ const schemas = {
   completeLessonBody: z
     .object({
       lessonId: positiveInt,
-      courseId: courseSlugSchema.optional().default('react-fundamentals'),
+      courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
     })
     .strict(),
 };

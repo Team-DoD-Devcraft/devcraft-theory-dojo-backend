@@ -11,7 +11,6 @@ const PuzzleSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      lowercase: true,
     },
     lessonId: {
       type: Number,

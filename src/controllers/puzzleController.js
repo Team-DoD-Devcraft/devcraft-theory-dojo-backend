@@ -3,6 +3,7 @@ const Lesson = require('../models/Lesson');
 const Puzzle = require('../models/Puzzle');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
 const { allocateNextId, syncCounterFloor } = require('../models/Counter');
+const { resolveNextActiveLessonId } = require('./lessonController');
 const { gradePuzzleBatch } = require('../services/gradingService');
 const { awardBatchProgressAtomically } = require('../services/progressService');
 const {
@@ -145,16 +146,21 @@ exports.createPuzzle = async (req, res, next) => {
     const payload = { ...req.body };
     const explicitIdProvided = payload.puzzleId !== undefined;
 
-    if (!explicitIdProvided) {
+    if (explicitIdProvided) {
+      const existingPuzzle = await Puzzle.exists({ puzzleId: payload.puzzleId });
+      if (existingPuzzle) {
+        return res.status(409).json({
+          success: false,
+          message: 'Resource with this identifier already exists.',
+        });
+      }
+      await syncCounterFloor('puzzleId', payload.puzzleId);
+    } else {
       const highestPuzzle = await Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId');
       payload.puzzleId = await allocateNextId('puzzleId', highestPuzzle?.puzzleId || 0);
     }
 
     const puzzle = await Puzzle.create(payload);
-
-    if (explicitIdProvided) {
-      await syncCounterFloor('puzzleId', puzzle.puzzleId);
-    }
 
     return res.status(201).json({ success: true, data: toAdminPuzzleDto(puzzle) });
   } catch (error) {
@@ -251,7 +257,16 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     const { lessonId, courseId, answers } = req.body;
     const parsedLessonId = Number(lessonId);
 
-    if (!(await isParentHierarchyActive(courseId, parsedLessonId))) {
+    const [courseActive, activeLesson] = await Promise.all([
+      Course.exists({ courseId, isArchived: { $ne: true } }),
+      Lesson.findOne({
+        lessonId: parsedLessonId,
+        courseId,
+        isArchived: { $ne: true },
+      }).select('lessonId order'),
+    ]);
+
+    if (!courseActive || !activeLesson) {
       return res.status(404).json({
         success: false,
         message: 'No active puzzles found for this lesson',
@@ -274,10 +289,9 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     }
 
     const graded = gradePuzzleBatch(puzzles, answers);
-    const totalLessonsInCourse = graded.passed
-      ? await Lesson.countDocuments({ courseId, isArchived: { $ne: true } })
-      : 1;
-    const nextLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
+    const nextLessonId = graded.passed
+      ? await resolveNextActiveLessonId(courseId, activeLesson)
+      : activeLesson.lessonId;
 
     const { progress, xpAwarded } = await awardBatchProgressAtomically({
       user: req.user,

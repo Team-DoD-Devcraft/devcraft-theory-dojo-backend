@@ -40,6 +40,23 @@ describe('Strict Nested Zod Schemas & Three-Tier URL Validation (Unit)', () => {
 
       const emptyUpdate = schemas.updateCourseBody.safeParse({});
       expect(emptyUpdate.success).toBe(false);
+
+      const reservedAdminSlug = schemas.createCourseBody.safeParse({
+        courseId: 'admin',
+        title: 'Reserved Admin Slug',
+      });
+      expect(reservedAdminSlug.success).toBe(false);
+
+      // Legacy lookups preserve case and underscores while new creations enforce kebab-case
+      expect(schemas.courseIdParam.safeParse({ courseId: 'intro_js' }).data.courseId).toBe(
+        'intro_js'
+      );
+      expect(schemas.courseIdParam.safeParse({ courseId: 'React-Basics' }).data.courseId).toBe(
+        'React-Basics'
+      );
+      expect(
+        schemas.createCourseBody.safeParse({ courseId: 'intro_js', title: 'Intro JS' }).success
+      ).toBe(false);
     });
   });
 
@@ -144,6 +161,53 @@ describe('Strict Nested Zod Schemas & Three-Tier URL Validation (Unit)', () => {
         },
       });
       expect(inconsistentMarker.success).toBe(false);
+
+      const orphanCheckpointMarker = schemas.createLessonBody.safeParse({
+        ...baseLessonPayload,
+        video: {
+          url: 'https://www.youtube.com/watch?v=abc123',
+          durationSeconds: 30,
+          markers: [{ sec: 10, label: 'Orphan checkpoint', checkpoint: true }],
+          checkpoints: [],
+        },
+      });
+      expect(orphanCheckpointMarker.success).toBe(false);
+
+      const duplicateMarkers = schemas.createLessonBody.safeParse({
+        ...baseLessonPayload,
+        video: {
+          url: 'https://www.youtube.com/watch?v=abc123',
+          durationSeconds: 30,
+          markers: [
+            { sec: 10, label: 'First', checkpoint: true },
+            { sec: 10, label: 'Second', checkpoint: false },
+          ],
+          checkpoints: [{ sec: 10, prompt: 'Q1', code: '__BLANK__', answers: ['a'] }],
+        },
+      });
+      expect(duplicateMarkers.success).toBe(false);
+
+      const hundredRegularMarkers = Array.from({ length: 100 }, (_, idx) => ({
+        sec: idx + 1,
+        label: `M${idx + 1}`,
+        checkpoint: false,
+      }));
+      const projectedOverflow = schemas.createLessonBody.safeParse({
+        ...baseLessonPayload,
+        video: {
+          url: 'https://www.youtube.com/watch?v=abc123',
+          durationSeconds: 200,
+          markers: hundredRegularMarkers,
+          checkpoints: [{ sec: 150, prompt: 'Q1', code: '__BLANK__', answers: ['a'] }],
+        },
+      });
+      expect(projectedOverflow.success).toBe(false);
+
+      const longLegacyVerify = schemas.verifyCheckpointBody.safeParse({
+        sec: 5,
+        answer: 'a'.repeat(450),
+      });
+      expect(longLegacyVerify.success).toBe(true);
     });
   });
 

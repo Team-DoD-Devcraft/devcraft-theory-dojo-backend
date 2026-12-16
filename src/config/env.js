@@ -33,7 +33,8 @@ function getEnvConfig() {
   const nodeEnv = (process.env.NODE_ENV || 'development').trim().toLowerCase();
   const isProduction = nodeEnv === 'production';
   const isStaging = nodeEnv === 'staging';
-  const isDeployedEnv = isProduction || isStaging;
+  const isDevOrTest = nodeEnv === 'development' || nodeEnv === 'test';
+  const isDeployedEnv = !isDevOrTest;
   const port = parsePort(process.env.PORT, 5001);
   const mongoUri = (process.env.MONGO_URI || '').trim();
   const clientUrl = (
@@ -44,7 +45,7 @@ function getEnvConfig() {
   const jwksUri = (process.env.JWKS_URI || '').trim();
   const jwtPublicKey = (process.env.JWT_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim();
   const jwtPrivateKey = (process.env.JWT_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
-  const enableDevSession = !isDeployedEnv && process.env.ENABLE_DEV_SESSION !== 'false';
+  const enableDevSession = isDevOrTest && process.env.ENABLE_DEV_SESSION !== 'false';
   const allowedVideoHosts = parseAllowedVideoHosts(process.env.ALLOWED_VIDEO_HOSTS);
 
   return {

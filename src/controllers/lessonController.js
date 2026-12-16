@@ -1,5 +1,7 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
+const Puzzle = require('../models/Puzzle');
+const PuzzleAttempt = require('../models/PuzzleAttempt');
 const { allocateNextId, syncCounterFloor } = require('../models/Counter');
 const { isAnswerMatch } = require('../services/gradingService');
 const {
@@ -43,6 +45,23 @@ async function isActiveCourse(courseId) {
   });
   return Boolean(exists);
 }
+
+async function resolveNextActiveLessonId(courseId, currentLessonDoc) {
+  const nextActive = await Lesson.findOne({
+    courseId,
+    isArchived: { $ne: true },
+    $or: [
+      { order: { $gt: currentLessonDoc.order } },
+      { order: currentLessonDoc.order, lessonId: { $gt: currentLessonDoc.lessonId } },
+    ],
+  })
+    .sort({ order: 1, lessonId: 1 })
+    .select('lessonId');
+
+  return nextActive ? nextActive.lessonId : currentLessonDoc.lessonId;
+}
+
+exports.resolveNextActiveLessonId = resolveNextActiveLessonId;
 
 // @desc    Get active lessons for active courses (optionally filtered by courseId & level)
 // @route   GET /api/lessons?courseId=react-fundamentals&level=Beginner&page=1&limit=50
@@ -199,16 +218,21 @@ exports.createLesson = async (req, res, next) => {
     const payload = normalizeLessonPayload(req.body);
     const explicitIdProvided = payload.lessonId !== undefined;
 
-    if (!explicitIdProvided) {
+    if (explicitIdProvided) {
+      const existingLesson = await Lesson.exists({ lessonId: payload.lessonId });
+      if (existingLesson) {
+        return res.status(409).json({
+          success: false,
+          message: 'Resource with this identifier already exists.',
+        });
+      }
+      await syncCounterFloor('lessonId', payload.lessonId);
+    } else {
       const highestLesson = await Lesson.findOne().sort({ lessonId: -1 }).select('lessonId');
       payload.lessonId = await allocateNextId('lessonId', highestLesson?.lessonId || 0);
     }
 
     const lesson = await Lesson.create(payload);
-
-    if (explicitIdProvided) {
-      await syncCounterFloor('lessonId', lesson.lessonId);
-    }
 
     return res.status(201).json({ success: true, data: toAdminLessonDto(lesson) });
   } catch (error) {
@@ -221,11 +245,27 @@ exports.createLesson = async (req, res, next) => {
 exports.updateLesson = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
+    const existing = await Lesson.findOne({ lessonId });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Lesson not found' });
+    }
 
-    if (req.body.courseId) {
+    if (req.body.courseId && req.body.courseId !== existing.courseId) {
       const parentCourseExists = await Course.exists({ courseId: req.body.courseId });
       if (!parentCourseExists) {
         return res.status(404).json({ success: false, message: 'Parent course not found' });
+      }
+
+      const [hasDependentPuzzles, hasHistoricalAttempts] = await Promise.all([
+        Puzzle.exists({ lessonId }),
+        PuzzleAttempt.exists({ lessonId, courseId: existing.courseId }),
+      ]);
+      if (hasDependentPuzzles || hasHistoricalAttempts) {
+        return res.status(409).json({
+          success: false,
+          message:
+            'Cannot move lesson to another course while dependent puzzles or attempts exist.',
+        });
       }
     }
 
@@ -235,9 +275,6 @@ exports.updateLesson = async (req, res, next) => {
       { $set: payload },
       { new: true, runValidators: true }
     );
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'Lesson not found' });
-    }
 
     return res.status(200).json({ success: true, data: toAdminLessonDto(updated) });
   } catch (error) {

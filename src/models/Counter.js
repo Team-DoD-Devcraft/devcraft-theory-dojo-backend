@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 
+const MAX_SAFE_COUNTER_ID = Number.MAX_SAFE_INTEGER;
+
 const CounterSchema = new mongoose.Schema(
   {
     _id: {
@@ -20,9 +22,20 @@ const CounterSchema = new mongoose.Schema(
 
 const Counter = mongoose.model('Counter', CounterSchema);
 
+function assertSafeCounterFloor(value) {
+  const numericValue = Number(value);
+  if (!Number.isInteger(numericValue) || numericValue < 0) return 0;
+  if (numericValue > MAX_SAFE_COUNTER_ID) {
+    const err = new Error(`Counter floor exceeds maximum safe integer (${MAX_SAFE_COUNTER_ID}).`);
+    err.statusCode = 409;
+    throw err;
+  }
+  return numericValue;
+}
+
 async function upsertFloorWithRetry(key, floorValue) {
-  const numericFloor = Number(floorValue);
-  if (!Number.isInteger(numericFloor) || numericFloor < 1) return;
+  const numericFloor = assertSafeCounterFloor(floorValue);
+  if (numericFloor < 1) return;
 
   try {
     await Counter.findOneAndUpdate(
@@ -39,24 +52,49 @@ async function upsertFloorWithRetry(key, floorValue) {
   }
 }
 
+async function incrementWithinSafeBound(key, allowUpsert) {
+  const updated = await Counter.findOneAndUpdate(
+    { _id: key, seq: { $lt: MAX_SAFE_COUNTER_ID } },
+    { $inc: { seq: 1 } },
+    { ...(allowUpsert ? { upsert: true } : {}), new: true }
+  );
+
+  if (!updated || !Number.isSafeInteger(updated.seq)) {
+    const exhaustionErr = new Error(
+      `Cannot allocate next ${key}: sequence exhausted safe integer bound.`
+    );
+    exhaustionErr.statusCode = 409;
+    throw exhaustionErr;
+  }
+
+  return updated.seq;
+}
+
 async function allocateNextId(key, minFloor = 0) {
-  await upsertFloorWithRetry(key, minFloor);
+  const numericFloor = assertSafeCounterFloor(minFloor);
+  if (numericFloor >= MAX_SAFE_COUNTER_ID) {
+    const exhaustionErr = new Error(
+      `Cannot allocate next ${key}: sequence exhausted safe integer bound.`
+    );
+    exhaustionErr.statusCode = 409;
+    throw exhaustionErr;
+  }
+
+  await upsertFloorWithRetry(key, numericFloor);
 
   try {
-    const updated = await Counter.findOneAndUpdate(
-      { _id: key },
-      { $inc: { seq: 1 } },
-      { upsert: true, new: true }
-    );
-    return updated.seq;
+    return await incrementWithinSafeBound(key, true);
   } catch (err) {
     if (err && err.code === 11000) {
-      const retried = await Counter.findOneAndUpdate(
-        { _id: key },
-        { $inc: { seq: 1 } },
-        { new: true }
-      );
-      return retried.seq;
+      const existing = await Counter.findOne({ _id: key });
+      if (existing && existing.seq >= MAX_SAFE_COUNTER_ID) {
+        const exhaustionErr = new Error(
+          `Cannot allocate next ${key}: sequence exhausted safe integer bound.`
+        );
+        exhaustionErr.statusCode = 409;
+        throw exhaustionErr;
+      }
+      return incrementWithinSafeBound(key, false);
     }
     throw err;
   }
@@ -67,6 +105,7 @@ async function syncCounterFloor(key, value) {
 }
 
 module.exports = {
+  MAX_SAFE_COUNTER_ID,
   Counter,
   allocateNextId,
   syncCounterFloor,

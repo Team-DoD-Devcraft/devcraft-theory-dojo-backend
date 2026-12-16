@@ -7,7 +7,6 @@ const CourseSchema = new mongoose.Schema(
       required: true,
       unique: true,
       trim: true,
-      lowercase: true,
     },
     title: {
       type: String,
