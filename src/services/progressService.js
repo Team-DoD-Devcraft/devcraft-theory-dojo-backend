@@ -264,6 +264,7 @@ async function completeLessonAtomically({ user, courseId = 'react-fundamentals',
     {
       $addToSet: { completedLessons: lessonId },
       $inc: { totalXp: LESSON_COMPLETION_XP },
+      $set: { [`rewardGrants.l_${lessonId}`]: 'direct-complete' },
     },
     { new: true }
   );
@@ -277,73 +278,98 @@ async function completeLessonAtomically({ user, courseId = 'react-fundamentals',
   return { progress: freshProgress, xpAwarded };
 }
 
-function computeAttributedXpFromSnapshot(pendingGrant, progressDoc, lessonId, passed) {
-  if (!pendingGrant || !progressDoc) return 0;
-
-  const preSolvedSet = new Set(pendingGrant.preSolvedPuzzles || []);
-  const postSolvedSet = new Set(progressDoc.solvedPuzzles || []);
-  let attributedXp = 0;
-
-  for (const item of pendingGrant.solvedRewards || []) {
-    const reward = Number(item.xpReward) || 25;
-    if (!preSolvedSet.has(item.puzzleId) && postSolvedSet.has(item.puzzleId)) {
-      attributedXp += reward;
-    }
+async function claimOrVerifyProgressReward({
+  userId,
+  courseId,
+  arrayField,
+  itemId,
+  grantKey,
+  xpAmount,
+  ownerId,
+}) {
+  const won = await Progress.findOneAndUpdate(
+    { userId, courseId, [arrayField]: { $ne: itemId } },
+    {
+      $addToSet: { [arrayField]: itemId },
+      $inc: { totalXp: xpAmount },
+      $set: { [`rewardGrants.${grantKey}`]: ownerId },
+    },
+    { new: true }
+  );
+  if (won) {
+    return true;
   }
 
-  const postCompletedSet = new Set(progressDoc.completedLessons || []);
-  if (passed && !pendingGrant.preLessonCompleted && postCompletedSet.has(lessonId)) {
-    attributedXp += LESSON_COMPLETION_XP;
-  }
-
-  return attributedXp;
+  const ownedByThisAttempt = await Progress.exists({
+    userId,
+    courseId,
+    [`rewardGrants.${grantKey}`]: ownerId,
+  });
+  return Boolean(ownedByThisAttempt);
 }
 
 async function finalizePendingAttemptAtomically(user, attemptDoc) {
+  const courseId = attemptDoc?.courseId || 'react-fundamentals';
+  const baseProgress = await getOrCreateProgress(user, courseId);
   if (!attemptDoc || attemptDoc.status === 'completed') {
-    const progress = await getOrCreateProgress(user, attemptDoc?.courseId || 'react-fundamentals');
-    return { attemptDoc, progress };
+    return { attemptDoc, progress: baseProgress };
   }
 
-  const pendingGrant = attemptDoc.pendingGrant || {
-    solvedRewards: [],
-    preSolvedPuzzles: [],
-    preLessonCompleted: false,
-  };
+  const userId = baseProgress.userId;
+  const lessonId = attemptDoc.lessonId;
+  const attemptOwnerId = String(attemptDoc._id);
+  const pendingGrant = attemptDoc.pendingGrant || { solvedRewards: [] };
+  let earnedXp = 0;
 
-  const { progress, xpAwarded: liveAwarded } = await awardBatchProgressAtomically({
-    user,
-    courseId: attemptDoc.courseId,
-    lessonId: attemptDoc.lessonId,
-    solvedRewards: pendingGrant.solvedRewards || [],
-    lessonCompleted: Boolean(attemptDoc.passed),
-  });
+  for (const item of pendingGrant.solvedRewards || []) {
+    const reward = Number(item.xpReward) || 25;
+    const attributed = await claimOrVerifyProgressReward({
+      userId,
+      courseId,
+      arrayField: 'solvedPuzzles',
+      itemId: item.puzzleId,
+      grantKey: `p_${item.puzzleId}`,
+      xpAmount: reward,
+      ownerId: attemptOwnerId,
+    });
+    if (attributed) {
+      earnedXp += reward;
+    }
+  }
 
-  const snapshotXp = computeAttributedXpFromSnapshot(
-    pendingGrant,
-    progress,
-    attemptDoc.lessonId,
-    Boolean(attemptDoc.passed)
-  );
-  const finalXpAwarded = Math.max(liveAwarded, snapshotXp);
+  if (attemptDoc.passed) {
+    const lessonAttributed = await claimOrVerifyProgressReward({
+      userId,
+      courseId,
+      arrayField: 'completedLessons',
+      itemId: lessonId,
+      grantKey: `l_${lessonId}`,
+      xpAmount: LESSON_COMPLETION_XP,
+      ownerId: attemptOwnerId,
+    });
+    if (lessonAttributed) {
+      earnedXp += LESSON_COMPLETION_XP;
+    }
+  }
+
+  await reconcileCurrentLessonByCurriculumOrder(userId, courseId);
+  const freshProgress = await recordDailyActivityAtomically(userId, courseId);
 
   const finalized = await PuzzleAttempt.findOneAndUpdate(
-    { _id: attemptDoc._id },
+    { _id: attemptDoc._id, status: 'pending' },
     {
-      $set: {
-        status: 'completed',
-        xpAwarded: finalXpAwarded,
-      },
-      $unset: {
-        pendingGrant: 1,
-      },
+      $set: { status: 'completed', xpAwarded: earnedXp },
+      $unset: { pendingGrant: 1 },
     },
     { new: true }
   );
 
+  const resolvedAttempt =
+    finalized || (await PuzzleAttempt.findOne({ _id: attemptDoc._id })) || attemptDoc;
+
   return {
-    attemptDoc: finalized || attemptDoc,
-    progress,
+    attemptDoc: resolvedAttempt,
+    progress: freshProgress,
   };
 }
 

@@ -350,7 +350,7 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     }
 
     const graded = gradePuzzleBatch(puzzles, answers);
-    const baseProgress = await getOrCreateProgress(req.user, courseId);
+    await getOrCreateProgress(req.user, courseId);
 
     const priorCount = await PuzzleAttempt.countDocuments({
       userId,
@@ -376,12 +376,6 @@ exports.submitPuzzleBatch = async (req, res, next) => {
         ...(submissionKey ? { submissionKey } : {}),
         pendingGrant: {
           solvedRewards: graded.solvedRewards,
-          preSolvedPuzzles: Array.isArray(baseProgress.solvedPuzzles)
-            ? [...baseProgress.solvedPuzzles]
-            : [],
-          preLessonCompleted: Array.isArray(baseProgress.completedLessons)
-            ? baseProgress.completedLessons.includes(parsedLessonId)
-            : false,
         },
         missedTopics: graded.missedTopics,
         results: graded.results,

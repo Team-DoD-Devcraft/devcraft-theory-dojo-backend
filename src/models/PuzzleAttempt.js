@@ -23,8 +23,6 @@ const SolvedRewardSnapshotSchema = new mongoose.Schema(
 const PendingGrantSchema = new mongoose.Schema(
   {
     solvedRewards: [SolvedRewardSnapshotSchema],
-    preSolvedPuzzles: [{ type: Number }],
-    preLessonCompleted: { type: Boolean, default: false },
   },
   { _id: false }
 );

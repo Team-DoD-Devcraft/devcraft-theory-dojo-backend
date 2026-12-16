@@ -14,6 +14,25 @@ const {
   reconcileLearnerSubjectMapping,
 } = require('../../scripts/reconcileLearnerSubjects');
 
+function getByPath(obj, dottedKey) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  if (dottedKey in obj) return obj[dottedKey];
+  return dottedKey.split('.').reduce((acc, part) => (acc != null ? acc[part] : undefined), obj);
+}
+
+function setByPath(obj, dottedKey, value) {
+  const parts = dottedKey.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const part = parts[i];
+    if (!cur[part] || typeof cur[part] !== 'object') {
+      cur[part] = {};
+    }
+    cur = cur[part];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
 function matchesFilter(doc, filter = {}) {
   for (const [key, condition] of Object.entries(filter)) {
     if (key === '$or') {
@@ -23,7 +42,7 @@ function matchesFilter(doc, filter = {}) {
       continue;
     }
 
-    const val = doc[key];
+    const val = getByPath(doc, key);
     if (condition && typeof condition === 'object' && !Array.isArray(condition)) {
       if ('$ne' in condition) {
         if (Array.isArray(val) ? val.includes(condition.$ne) : val === condition.$ne) return false;
@@ -320,6 +339,10 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
       .mockImplementation((filter = {}) =>
         makeChainableQuery(store.progresses.filter((p) => matchesFilter(p, filter)))
       );
+    jest.spyOn(Progress, 'exists').mockImplementation(async (filter = {}) => {
+      const match = store.progresses.find((p) => matchesFilter(p, filter));
+      return match ? { _id: match._id } : null;
+    });
     jest.spyOn(Progress, 'findOne').mockImplementation(async (filter = {}) => {
       return store.progresses.find((p) => matchesFilter(p, filter)) || null;
     });
@@ -365,7 +388,11 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
           store.progresses.push(doc);
         }
 
-        if (update.$set) Object.assign(doc, update.$set);
+        if (update.$set) {
+          for (const [k, v] of Object.entries(update.$set)) {
+            setByPath(doc, k, v);
+          }
+        }
         if (update.$addToSet?.solvedPuzzles) {
           doc.solvedPuzzles.push(update.$addToSet.solvedPuzzles);
         }
@@ -827,12 +854,16 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
     expect(initialProg.body.data.totalXp).toBe(0);
     expect(initialProg.body.data.lessons).toHaveLength(0);
 
-    // Simulate partial commit: XP (25 + 50 = 75) was committed to Progress, while PuzzleAttempt remained status='pending' before crash
+    // Simulate partial commit: XP (25 + 50 = 75) + grant ownership were committed to Progress, while PuzzleAttempt remained status='pending' before crash
     const learnerProgDoc = store.progresses.find((p) => p.userId === 'learner-uuid-100');
     learnerProgDoc.solvedPuzzles = [p1];
     learnerProgDoc.completedLessons = [l1];
     learnerProgDoc.totalXp = 75;
     learnerProgDoc.currentLessonId = l2;
+    learnerProgDoc.rewardGrants = {
+      [`p_${p1}`]: 'pending-crash-1',
+      [`l_${l1}`]: 'pending-crash-1',
+    };
 
     store.attempts.push({
       _id: 'pending-crash-1',
@@ -849,8 +880,6 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
       submissionKey: 'idem-key-001',
       pendingGrant: {
         solvedRewards: [{ puzzleId: p1, xpReward: 25 }],
-        preSolvedPuzzles: [],
-        preLessonCompleted: false,
       },
       missedTopics: [],
       results: [{ puzzleId: p1, topic: 'Primitives', isCorrect: true }],

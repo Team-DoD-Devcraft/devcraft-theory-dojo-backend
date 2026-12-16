@@ -37,7 +37,7 @@ describe('Isolated Test URI Safety Guard', () => {
   });
 
   it('should strictly refuse mongodb+srv:// Atlas URIs in MONGO_URI_TEST', () => {
-    process.env.MONGO_URI_TEST = 'mongodb+srv://user:pass@cluster0.example.mongodb.net/prod';
+    process.env.MONGO_URI_TEST = 'mongodb+srv://cluster0.example.mongodb.net/prod';
     delete process.env.ALLOW_REMOTE_TEST_DB;
     expect(() => resolveIsolatedMongoUri()).toThrow(/Refusing to run/);
   });
@@ -107,6 +107,7 @@ describeIfMongo('PR 10 Real Isolated MongoDB Integration Suite', () => {
         Puzzle.deleteMany({ courseId: COURSE_ID }),
         Progress.deleteMany({ courseId: COURSE_ID }),
         PuzzleAttempt.deleteMany({ courseId: COURSE_ID }),
+        Counter.deleteMany({ _id: { $regex: `^attempt:${RUN_PREFIX}` } }),
       ]);
       await mongoose.disconnect();
     }
@@ -274,5 +275,98 @@ describeIfMongo('PR 10 Real Isolated MongoDB Integration Suite', () => {
       .expect(200);
     await request(app).get(`/api/lessons/${thirdByOrder.lessonId}`).expect(200);
     await request(app).get(`/api/lessons/${secondByOrder.lessonId}`).expect(404);
+  });
+
+  it('4. Two-phase pending attempt crash recovery via X-Idempotency-Key across archive boundary on real MongoDB', async () => {
+    const thirdByOrder = await Lesson.findOne({ courseId: COURSE_ID, order: 3 });
+
+    const puzzleRes = await request(app)
+      .post('/api/puzzles')
+      .set('Authorization', `Bearer ${writeOnlyAdminToken}`)
+      .send({
+        courseId: COURSE_ID,
+        lessonId: thirdByOrder.lessonId,
+        order: 1,
+        topic: 'Crash Recovery',
+        prompt: 'Fill return',
+        instruction: 'Use return',
+        code: '__BLANK__ 42;',
+        answers: ['return'],
+        xpReward: 30,
+      })
+      .expect(201);
+    const pCrashId = puzzleRes.body.data.puzzleId;
+
+    // Seed an interrupted pending attempt whose Progress rewardGrants already committed XP (30 + 50 = 80)
+    const pendingAttempt = await PuzzleAttempt.create({
+      userId: `${RUN_PREFIX}-learner-b`,
+      userEmail: `${RUN_PREFIX}-shared@devcraft.io`,
+      courseId: COURSE_ID,
+      lessonId: thirdByOrder.lessonId,
+      attempt: 1,
+      score: 1,
+      total: 1,
+      passed: true,
+      xpAwarded: 0,
+      status: 'pending',
+      submissionKey: `${RUN_PREFIX}-idem-crash`,
+      pendingGrant: {
+        solvedRewards: [{ puzzleId: pCrashId, xpReward: 30 }],
+      },
+      missedTopics: [],
+      results: [{ puzzleId: pCrashId, topic: 'Crash Recovery', isCorrect: true }],
+    });
+
+    await Progress.findOneAndUpdate(
+      { userId: `${RUN_PREFIX}-learner-b`, courseId: COURSE_ID },
+      {
+        $addToSet: {
+          solvedPuzzles: pCrashId,
+          completedLessons: thirdByOrder.lessonId,
+        },
+        $inc: { totalXp: 80 },
+        $set: {
+          [`rewardGrants.p_${pCrashId}`]: String(pendingAttempt._id),
+          [`rewardGrants.l_${thirdByOrder.lessonId}`]: String(pendingAttempt._id),
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    // Archive lesson before client retries
+    await request(app)
+      .patch(`/api/lessons/${thirdByOrder.lessonId}/archive`)
+      .set('Authorization', `Bearer ${fullAdminToken}`)
+      .expect(200);
+
+    // Replay with X-Idempotency-Key finalizes pending attempt with exact xpAwarded=80 and zero double XP
+    const recovered = await request(app)
+      .post('/api/puzzles/submit')
+      .set('Authorization', `Bearer ${learnerBToken}`)
+      .set('X-Idempotency-Key', `${RUN_PREFIX}-idem-crash`)
+      .send({
+        courseId: COURSE_ID,
+        lessonId: thirdByOrder.lessonId,
+        answers: { [pCrashId]: 'return' },
+      })
+      .expect(200);
+
+    expect(recovered.body.replayed).toBe(true);
+    expect(recovered.body.data.xpAwarded).toBe(80);
+    expect(recovered.body.data.totalXp).toBe(80);
+
+    // Second replay stays idempotent and returns completed attempt
+    const secondReplay = await request(app)
+      .post('/api/puzzles/submit')
+      .set('Authorization', `Bearer ${learnerBToken}`)
+      .set('X-Idempotency-Key', `${RUN_PREFIX}-idem-crash`)
+      .send({
+        courseId: COURSE_ID,
+        lessonId: thirdByOrder.lessonId,
+        answers: { [pCrashId]: 'return' },
+      })
+      .expect(200);
+    expect(secondReplay.body.data.xpAwarded).toBe(80);
+    expect(secondReplay.body.data.totalXp).toBe(80);
   });
 });
