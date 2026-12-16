@@ -112,6 +112,7 @@ describe('Atomic XP Deduplication & Curriculum-Order Progression (Unit)', () => 
   });
 
   it('should never auto-adopt legacy Progress records by unverified email equality', async () => {
+    jest.spyOn(Lesson, 'findOne').mockReturnValue(makeLessonChain({ lessonId: 1 }));
     jest.spyOn(Progress, 'findOne').mockResolvedValue(null);
     const upsertSpy = jest
       .spyOn(Progress, 'findOneAndUpdate')

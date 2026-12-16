@@ -95,25 +95,40 @@ async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
     return existing;
   }
 
+  const firstActiveLesson = await Lesson.findOne({
+    courseId,
+    isArchived: { $ne: true },
+  })
+    .sort({ order: 1, lessonId: 1 })
+    .select('lessonId');
+  const initialLessonId = firstActiveLesson?.lessonId || 1;
+
   // Security: never auto-adopt legacy Progress records by unverified email equality.
-  return Progress.findOneAndUpdate(
-    { userId, courseId },
-    {
-      $setOnInsert: {
-        userId,
-        userEmail,
-        courseId,
-        completedLessons: [],
-        currentLessonId: 1,
-        streakDays: 0,
-        totalXp: 0,
-        solvedPuzzles: [],
-        weeklyActivity: defaultWeek(),
-        lastActiveDate: '',
+  try {
+    return await Progress.findOneAndUpdate(
+      { userId, courseId },
+      {
+        $setOnInsert: {
+          userId,
+          userEmail,
+          courseId,
+          completedLessons: [],
+          currentLessonId: initialLessonId,
+          streakDays: 0,
+          totalXp: 0,
+          solvedPuzzles: [],
+          weeklyActivity: defaultWeek(),
+          lastActiveDate: '',
+        },
       },
-    },
-    { upsert: true, new: true }
-  );
+      { upsert: true, new: true }
+    );
+  } catch (err) {
+    if (err && err.code === 11000) {
+      return Progress.findOne({ userId, courseId });
+    }
+    throw err;
+  }
 }
 
 async function reconcileCurrentLessonByCurriculumOrder(userId, courseId) {
@@ -135,35 +150,21 @@ async function reconcileCurrentLessonByCurriculumOrder(userId, courseId) {
     return null;
   }
 
-  const completedSet = new Set(progress.completedLessons || []);
-  const storedActiveIdx = activeLessons.findIndex((l) => l.lessonId === progress.currentLessonId);
   const targetIdx = computeTargetActiveLessonIndex(allLessons, activeLessons, progress);
-
   if (targetIdx < 0) {
     return progress;
   }
 
   const targetLessonId = activeLessons[targetIdx].lessonId;
-  const needsUpdate =
-    storedActiveIdx === -1 ||
-    (completedSet.has(progress.currentLessonId) && progress.currentLessonId !== targetLessonId) ||
-    storedActiveIdx < targetIdx;
-
-  if (!needsUpdate || progress.currentLessonId === targetLessonId) {
+  if (progress.currentLessonId === targetLessonId) {
     return progress;
   }
-
-  // Only block overwriting if a concurrent writer has already advanced to an active uncompleted lesson at or ahead of targetIdx
-  const nonRegressingAheadIds = activeLessons
-    .slice(targetIdx)
-    .map((l) => l.lessonId)
-    .filter((id) => !completedSet.has(id) || id === targetLessonId);
 
   await Progress.updateOne(
     {
       userId,
       courseId,
-      currentLessonId: { $nin: nonRegressingAheadIds },
+      currentLessonId: progress.currentLessonId,
     },
     {
       $set: { currentLessonId: targetLessonId },
