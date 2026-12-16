@@ -47,15 +47,50 @@ describe('Strict Nested Zod Schemas & Three-Tier URL Validation (Unit)', () => {
       });
       expect(reservedAdminSlug.success).toBe(false);
 
-      // Legacy lookups preserve case and underscores while new creations enforce kebab-case
+      // Legacy lookups preserve case, underscores, and arbitrary base-valid stored keys
       expect(schemas.courseIdParam.safeParse({ courseId: 'intro_js' }).data.courseId).toBe(
         'intro_js'
       );
       expect(schemas.courseIdParam.safeParse({ courseId: 'React-Basics' }).data.courseId).toBe(
         'React-Basics'
       );
+      expect(schemas.courseIdParam.safeParse({ courseId: 'legacy<script>-id' }).data.courseId).toBe(
+        'legacy<script>-id'
+      );
       expect(
         schemas.createCourseBody.safeParse({ courseId: 'intro_js', title: 'Intro JS' }).success
+      ).toBe(false);
+
+      // Client-supplied explicit IDs on create and parent reassignment on update are rejected
+      expect(
+        schemas.createLessonBody.safeParse({
+          ...baseLessonPayload,
+          lessonId: 999,
+        }).success
+      ).toBe(false);
+      expect(
+        schemas.updateLessonBody.safeParse({
+          courseId: 'other-course',
+          title: 'Moved',
+        }).success
+      ).toBe(false);
+      expect(
+        schemas.createPuzzleBody.safeParse({
+          puzzleId: 999,
+          courseId: 'react-fundamentals',
+          lessonId: 1,
+          topic: 'T',
+          prompt: 'P',
+          instruction: 'I',
+          code: '__BLANK__',
+          answers: ['a'],
+        }).success
+      ).toBe(false);
+      expect(
+        schemas.updatePuzzleBody.safeParse({
+          courseId: 'other-course',
+          topic: 'Moved',
+        }).success
       ).toBe(false);
     });
   });
@@ -180,7 +215,7 @@ describe('Strict Nested Zod Schemas & Three-Tier URL Validation (Unit)', () => {
           durationSeconds: 30,
           markers: [
             { sec: 10, label: 'First', checkpoint: true },
-            { sec: 10, label: 'Second', checkpoint: false },
+            { sec: 10, label: 'Second', checkpoint: true },
           ],
           checkpoints: [{ sec: 10, prompt: 'Q1', code: '__BLANK__', answers: ['a'] }],
         },

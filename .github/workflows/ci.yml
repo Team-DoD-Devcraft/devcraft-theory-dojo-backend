@@ -10,6 +10,17 @@ jobs:
   verify:
     runs-on: ubuntu-latest
 
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")' --quiet"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     strategy:
       matrix:
         node-version: [20.x]
@@ -33,7 +44,9 @@ jobs:
       - name: Check Prettier formatting
         run: npm run format:check
 
-      - name: Run unit and integration test suites
+      - name: Run unit and isolated MongoDB integration test suites
+        env:
+          MONGO_URI_TEST: mongodb://127.0.0.1:27017/devcraft_theory_dojo_ci_test
         run: npm test
 
       - name: Verify Docker build

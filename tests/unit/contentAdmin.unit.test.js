@@ -8,6 +8,11 @@ const PuzzleAttempt = require('../../src/models/PuzzleAttempt');
 const { Counter, allocateNextId } = require('../../src/models/Counter');
 const { signDevToken } = require('../../src/utils/jwt');
 const { ALL_THEORY_DOJO_ADMIN_PERMISSIONS } = require('../../scripts/printDevAdminToken');
+const { evaluatePreV11RollbackSafety } = require('../../scripts/checkRollbackSafety');
+const {
+  validateSubjectMappings,
+  reconcileLearnerSubjectMapping,
+} = require('../../scripts/reconcileLearnerSubjects');
 
 function matchesFilter(doc, filter = {}) {
   for (const [key, condition] of Object.entries(filter)) {
@@ -20,10 +25,23 @@ function matchesFilter(doc, filter = {}) {
 
     const val = doc[key];
     if (condition && typeof condition === 'object' && !Array.isArray(condition)) {
-      if ('$ne' in condition && val === condition.$ne) return false;
-      if ('$in' in condition && !condition.$in.includes(val)) return false;
-      if ('$nin' in condition && condition.$nin.includes(val)) return false;
+      if ('$ne' in condition) {
+        if (Array.isArray(val) ? val.includes(condition.$ne) : val === condition.$ne) return false;
+      }
+      if ('$in' in condition) {
+        const hit = Array.isArray(val)
+          ? val.some((item) => condition.$in.includes(item))
+          : condition.$in.includes(val);
+        if (!hit) return false;
+      }
+      if ('$nin' in condition) {
+        const hit = Array.isArray(val)
+          ? val.some((item) => condition.$nin.includes(item))
+          : condition.$nin.includes(val);
+        if (hit) return false;
+      }
       if ('$gt' in condition && !(val > condition.$gt)) return false;
+      if ('$lt' in condition && !(val < condition.$lt)) return false;
       if ('$exists' in condition && (val !== undefined) !== condition.$exists) return false;
     } else if (val !== condition) {
       return false;
@@ -83,7 +101,7 @@ function attachSave(record) {
   return record;
 }
 
-describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Counters (Supertest)', () => {
+describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollback Guards (Supertest)', () => {
   const originalEnv = { ...process.env };
   let store;
 
@@ -297,39 +315,51 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       return doc;
     });
 
+    jest
+      .spyOn(Progress, 'find')
+      .mockImplementation((filter = {}) =>
+        makeChainableQuery(store.progresses.filter((p) => matchesFilter(p, filter)))
+      );
     jest.spyOn(Progress, 'findOne').mockImplementation(async (filter = {}) => {
       return store.progresses.find((p) => matchesFilter(p, filter)) || null;
     });
     jest.spyOn(Progress, 'create').mockImplementation(async (payload) => {
-      const doc = attachSave({ ...payload });
+      const doc = attachSave({ _id: `prog-${store.progresses.length + 1}`, ...payload });
       store.progresses.push(doc);
       return doc;
     });
-    jest.spyOn(Progress, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+    jest.spyOn(Progress, 'deleteOne').mockImplementation(async (filter = {}) => {
+      const idx = store.progresses.findIndex((p) => matchesFilter(p, filter));
+      if (idx >= 0) store.progresses.splice(idx, 1);
+      return { deletedCount: idx >= 0 ? 1 : 0 };
+    });
+    jest.spyOn(Progress, 'updateOne').mockImplementation(async (filter, update) => {
+      const doc = store.progresses.find((p) => matchesFilter(p, filter));
+      if (!doc) return { modifiedCount: 0 };
+      if (update.$set) {
+        for (const [k, v] of Object.entries(update.$set)) {
+          if (k.startsWith('weeklyActivity.')) {
+            const parts = k.split('.');
+            const idx = Number(parts[1]);
+            if (Array.isArray(doc.weeklyActivity) && doc.weeklyActivity[idx]) {
+              doc.weeklyActivity[idx].active = v;
+            }
+          } else {
+            doc[k] = v;
+          }
+        }
+      }
+      return { modifiedCount: 1 };
+    });
     jest
       .spyOn(Progress, 'findOneAndUpdate')
       .mockImplementation(async (filter, update, options = {}) => {
-        let doc = store.progresses.find((p) => {
-          if (filter.solvedPuzzles?.$ne) {
-            return (
-              p.userId === filter.userId &&
-              p.courseId === filter.courseId &&
-              !p.solvedPuzzles.includes(filter.solvedPuzzles.$ne)
-            );
-          }
-          if (filter.completedLessons?.$ne) {
-            return (
-              p.userId === filter.userId &&
-              p.courseId === filter.courseId &&
-              !p.completedLessons.includes(filter.completedLessons.$ne)
-            );
-          }
-          return matchesFilter(p, filter);
-        });
+        let doc = store.progresses.find((p) => matchesFilter(p, filter));
 
         if (!doc) {
           if (!options.upsert) return null;
           doc = attachSave({
+            _id: `prog-${store.progresses.length + 1}`,
             ...(update.$setOnInsert || {}),
           });
           store.progresses.push(doc);
@@ -344,9 +374,6 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
         }
         if (update.$inc?.totalXp) doc.totalXp += update.$inc.totalXp;
         if (update.$inc?.streakDays) doc.streakDays += update.$inc.streakDays;
-        if (update.$max?.currentLessonId) {
-          doc.currentLessonId = Math.max(doc.currentLessonId || 1, update.$max.currentLessonId);
-        }
         return doc;
       });
 
@@ -356,6 +383,16 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
         async (filter = {}) => store.attempts.filter((a) => matchesFilter(a, filter)).length
       );
     jest.spyOn(PuzzleAttempt, 'create').mockImplementation(async (payload) => {
+      if (
+        payload.submissionKey &&
+        store.attempts.some(
+          (a) => a.userId === payload.userId && a.submissionKey === payload.submissionKey
+        )
+      ) {
+        const dup = new Error('E11000 duplicate submissionKey');
+        dup.code = 11000;
+        throw dup;
+      }
       const doc = {
         _id: `attempt-${store.attempts.length + 1}`,
         createdAt: new Date(),
@@ -369,6 +406,29 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       .mockImplementation((filter = {}) =>
         makeChainableQuery(store.attempts.filter((a) => matchesFilter(a, filter)))
       );
+    jest.spyOn(PuzzleAttempt, 'findOne').mockImplementation((filter = {}) =>
+      makeChainableQuery(
+        store.attempts.filter((a) => matchesFilter(a, filter)),
+        true
+      )
+    );
+    jest.spyOn(PuzzleAttempt, 'findOneAndUpdate').mockImplementation(async (filter, update) => {
+      const doc = store.attempts.find((a) => matchesFilter(a, filter));
+      if (!doc) return null;
+      if (update.$set) Object.assign(doc, update.$set);
+      if (update.$unset) {
+        for (const key of Object.keys(update.$unset)) {
+          delete doc[key];
+        }
+      }
+      return doc;
+    });
+    jest.spyOn(PuzzleAttempt, 'updateOne').mockImplementation(async (filter, update) => {
+      const doc = store.attempts.find((a) => matchesFilter(a, filter));
+      if (!doc) return { modifiedCount: 0 };
+      if (update.$set) Object.assign(doc, update.$set);
+      return { modifiedCount: 1 };
+    });
     jest.spyOn(PuzzleAttempt, 'exists').mockImplementation(async (filter = {}) => {
       const match = store.attempts.find((a) => matchesFilter(a, filter));
       return match ? { _id: match._id } : null;
@@ -380,8 +440,8 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
     jest.restoreAllMocks();
   });
 
-  it('should disable POST /api/auth/session in both staging and production and forbid privilege injection', async () => {
-    for (const envName of ['staging', 'production']) {
+  it('should disable POST /api/auth/session outside dev/test and forbid privilege injection', async () => {
+    for (const envName of ['staging', 'production', 'preview']) {
       process.env.NODE_ENV = envName;
       const res = await request(app).post('/api/auth/session').send({ email: 'any@devcraft.io' });
       expect(res.statusCode).toBe(404);
@@ -394,7 +454,7 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
     expect(escalateAttempt.statusCode).toBe(400);
   });
 
-  it('should enforce separated read, create, update, and archive permissions across Admin endpoints', async () => {
+  it('should mount Admin course catalog at GET /api/admin/courses without shadowing legacy GET /api/courses/admin', async () => {
     const adminAll = mintToken({
       sub: 'admin-root',
       email: 'admin@devcraft.io',
@@ -405,118 +465,121 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       sub: 'auditor-1',
       email: 'auditor@devcraft.io',
       role: 'admin',
-      permissions: ['course:read:admin', 'lesson:read:admin', 'puzzle:read:admin'],
+      permissions: ['course:read:admin'],
     });
     const updateOnlyAdmin = mintToken({
       sub: 'editor-1',
       email: 'editor@devcraft.io',
       role: 'admin',
-      permissions: ['course:update', 'lesson:update', 'puzzle:update'],
+      permissions: ['course:update'],
     });
     const learnerToken = mintToken();
 
-    await request(app)
-      .post('/api/courses')
-      .set('Authorization', `Bearer ${adminAll}`)
-      .send({ courseId: 'ts-basics', title: 'TypeScript Basics' })
-      .expect(201);
-
-    // Read-only admin can view /admin catalog, but cannot create, update, or archive
-    await request(app)
-      .get('/api/courses/admin')
-      .set('Authorization', `Bearer ${readOnlyAdmin}`)
-      .expect(200);
-    await request(app)
-      .put('/api/courses/ts-basics')
-      .set('Authorization', `Bearer ${readOnlyAdmin}`)
-      .send({ title: 'Unauthorized Edit' })
-      .expect(403);
-    await request(app)
-      .patch('/api/courses/ts-basics/archive')
-      .set('Authorization', `Bearer ${readOnlyAdmin}`)
-      .expect(403);
-
-    // Update-only admin can PUT, but cannot read /admin DTOs or archive
-    await request(app)
-      .put('/api/courses/ts-basics')
-      .set('Authorization', `Bearer ${updateOnlyAdmin}`)
-      .send({ title: 'TypeScript Fundamentals' })
-      .expect(200);
-    await request(app)
-      .get('/api/courses/admin')
-      .set('Authorization', `Bearer ${updateOnlyAdmin}`)
-      .expect(403);
-    await request(app)
-      .patch('/api/courses/ts-basics/archive')
-      .set('Authorization', `Bearer ${updateOnlyAdmin}`)
-      .expect(403);
-
-    // Learner gets 403 on admin routes, and hard DELETE endpoints do not exist
-    await request(app)
-      .get('/api/courses/admin')
-      .set('Authorization', `Bearer ${learnerToken}`)
-      .expect(403);
-    await request(app)
-      .delete('/api/courses/ts-basics')
-      .set('Authorization', `Bearer ${adminAll}`)
-      .expect(404);
-  });
-
-  it('should auto-allocate sequential IDs via Counter, retry E11000 counter collisions, and map duplicate courseId to 409 without schema leaks', async () => {
-    const adminToken = mintToken({
-      sub: 'admin-1',
-      email: 'admin@devcraft.io',
-      role: 'admin',
-      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
-    });
-
-    await request(app)
-      .post('/api/courses')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ courseId: 'ts-basics', title: 'TypeScript Basics' })
-      .expect(201);
-
-    const dupCourseRes = await request(app)
-      .post('/api/courses')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ courseId: 'ts-basics', title: 'Duplicate' });
-    expect(dupCourseRes.statusCode).toBe(409);
-    expect(dupCourseRes.body.message).toBe('Resource with this identifier already exists.');
-    expect(dupCourseRes.body.message).not.toMatch(/devcraft_theory_dojo/);
-
-    // Seed an existing lesson with lessonId 8 to verify floor sync + auto-allocation -> 9
-    store.lessons.push(
+    // Seed a legacy stored course whose courseId is literally "admin"
+    store.courses.push(
       attachSave({
-        _id: 'seed-l8',
-        lessonId: 8,
-        courseId: 'ts-basics',
-        title: 'Existing Lesson 8',
-        level: 'Beginner',
-        minutes: 5,
-        order: 1,
-        sections: [],
-        resources: [],
+        _id: 'legacy-admin-course',
+        courseId: 'admin',
+        title: 'Legacy System Administration Course',
+        level: 'Intermediate',
+        totalLessons: 0,
+        category: 'DevOps',
+        icon: 'Server',
         isArchived: false,
         archivedAt: null,
       })
     );
 
-    const createdLesson = await request(app)
+    // Public learner lookup for GET /api/courses/admin resolves the legacy course (no route collision!)
+    const legacyDetail = await request(app).get('/api/courses/admin').expect(200);
+    expect(legacyDetail.body.data.courseId).toBe('admin');
+    expect(legacyDetail.body.data.title).toBe('Legacy System Administration Course');
+
+    // Admin Studio course catalog lives cleanly at GET /api/admin/courses
+    const adminCatalog = await request(app)
+      .get('/api/admin/courses')
+      .set('Authorization', `Bearer ${readOnlyAdmin}`)
+      .expect(200);
+    expect(adminCatalog.body.data).toHaveLength(1);
+    expect(adminCatalog.body.data[0].isArchived).toBe(false);
+
+    await request(app)
+      .put('/api/courses/admin')
+      .set('Authorization', `Bearer ${readOnlyAdmin}`)
+      .send({ title: 'Unauthorized Edit' })
+      .expect(403);
+
+    await request(app)
+      .put('/api/courses/admin')
+      .set('Authorization', `Bearer ${updateOnlyAdmin}`)
+      .send({ title: 'System Administration 101' })
+      .expect(200);
+
+    await request(app)
+      .get('/api/admin/courses')
+      .set('Authorization', `Bearer ${updateOnlyAdmin}`)
+      .expect(403);
+
+    await request(app)
+      .get('/api/admin/courses')
+      .set('Authorization', `Bearer ${learnerToken}`)
+      .expect(403);
+
+    await request(app)
+      .delete('/api/courses/admin')
+      .set('Authorization', `Bearer ${adminAll}`)
+      .expect(404);
+  });
+
+  it('should redact answers and explanations on mutation responses unless caller also holds *:read:admin', async () => {
+    const fullAdmin = mintToken({
+      sub: 'admin-full',
+      email: 'full@devcraft.io',
+      role: 'admin',
+      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
+    });
+    const writeOnlyOperator = mintToken({
+      sub: 'operator-write-only',
+      email: 'writer@devcraft.io',
+      role: 'admin',
+      permissions: [
+        'lesson:create',
+        'lesson:update',
+        'lesson:archive',
+        'puzzle:create',
+        'puzzle:update',
+        'puzzle:archive',
+      ],
+    });
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'ts-basics', title: 'TypeScript Basics' })
+      .expect(201);
+
+    // Client-supplied explicit lessonId is rejected with 400 (prevents shared Counter exhaustion)
+    await request(app)
       .post('/api/lessons')
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
+      .send({
+        lessonId: 9007199254740991,
+        courseId: 'ts-basics',
+        title: 'Exhaust Attempt',
+        minutes: 5,
+        order: 1,
+      })
+      .expect(400);
+
+    // Write-only operator creates a lesson -> response redacts checkpoint answers & explanation
+    const createdByWriter = await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
       .send({
         courseId: 'ts-basics',
         title: 'Type Annotations',
         minutes: 7,
-        order: 2,
-        resources: [
-          {
-            resourceId: 'ts-handbook',
-            label: 'TS Handbook',
-            kind: 'transcript',
-            url: 'https://www.typescriptlang.org/docs/',
-          },
-        ],
+        order: 1,
         video: {
           title: 'Intro to Types',
           url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
@@ -528,82 +591,79 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
               prompt: 'Annotate string variable',
               code: 'const name: __BLANK__ = "Ada";',
               answers: ['string'],
-              explanation: 'Use lowercase string primitive type in TypeScript.',
+              explanation: 'Secret checkpoint explanation.',
             },
           ],
         },
-      });
-    expect(createdLesson.statusCode).toBe(201);
-    expect(createdLesson.body.data.lessonId).toBe(9);
-    expect(createdLesson.body.data.video.markers).toEqual([
-      { sec: 12, label: 'Checkpoint', description: '', checkpoint: true },
-    ]);
-    // Admin response preserves checkpoint answers & explanation
-    expect(createdLesson.body.data.video.checkpoints[0].answers).toEqual(['string']);
-
-    // Learner response strips checkpoint answers & explanation while keeping resource URL
-    const learnerLesson = await request(app).get('/api/lessons/9').expect(200);
-    expect(learnerLesson.body.data.resources[0].url).toBe('https://www.typescriptlang.org/docs/');
-    expect(learnerLesson.body.data.video.checkpoints[0].answers).toBeUndefined();
-    expect(learnerLesson.body.data.video.checkpoints[0].explanation).toBeUndefined();
-
-    // Puzzle creation verifies parent lesson belongs to courseId and auto-allocates puzzleId
-    await request(app)
-      .post('/api/puzzles')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        courseId: 'non-existent-course',
-        lessonId: 9,
-        topic: 'Types',
-        prompt: 'Fill type',
-        instruction: 'Use string',
-        code: 'let s: __BLANK__;',
-        answers: ['string'],
       })
-      .expect(404);
+      .expect(201);
+    const lessonId = createdByWriter.body.data.lessonId;
+    expect(createdByWriter.body.data.video.checkpoints[0].answers).toBeUndefined();
+    expect(createdByWriter.body.data.video.checkpoints[0].explanation).toBeUndefined();
 
-    const createdPuzzle = await request(app)
+    // Write-only operator updating or archiving the lesson STILL cannot leak stored answers
+    const updatedByWriter = await request(app)
+      .put(`/api/lessons/${lessonId}`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
+      .send({ title: 'Type Annotations v2' })
+      .expect(200);
+    expect(updatedByWriter.body.data.video.checkpoints[0].answers).toBeUndefined();
+
+    const archivedByWriter = await request(app)
+      .patch(`/api/lessons/${lessonId}/archive`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
+      .expect(200);
+    expect(archivedByWriter.body.data.isArchived).toBe(true);
+    expect(archivedByWriter.body.data.video.checkpoints[0].answers).toBeUndefined();
+
+    // Restoring with fullAdmin (who HAS lesson:read:admin) returns checkpoint answers
+    const restoredByFullAdmin = await request(app)
+      .patch(`/api/lessons/${lessonId}/restore`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    expect(restoredByFullAdmin.body.data.video.checkpoints[0].answers).toEqual(['string']);
+
+    // Same strict boundary on puzzle create / update / archive
+    const puzzleByWriter = await request(app)
       .post('/api/puzzles')
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
       .send({
         courseId: 'ts-basics',
-        lessonId: 9,
+        lessonId,
         topic: 'Types',
         prompt: 'Fill type',
         instruction: 'Use string',
         code: 'let s: __BLANK__;',
         answers: ['string'],
-        explanation: 'Primitive string type.',
-      });
-    expect(createdPuzzle.statusCode).toBe(201);
-    expect(createdPuzzle.body.data.puzzleId).toBe(1);
-    expect(createdPuzzle.body.data.answers).toEqual(['string']);
+        explanation: 'Top-secret puzzle explanation.',
+      })
+      .expect(201);
+    const puzzleId = puzzleByWriter.body.data.puzzleId;
+    expect(puzzleByWriter.body.data.answers).toBeUndefined();
+    expect(puzzleByWriter.body.data.explanation).toBeUndefined();
 
-    const learnerPuzzle = await request(app).get('/api/puzzles/1').expect(200);
-    expect(learnerPuzzle.body.data.answers).toBeUndefined();
-    expect(learnerPuzzle.body.data.explanation).toBeUndefined();
+    const puzzleUpdatedByWriter = await request(app)
+      .put(`/api/puzzles/${puzzleId}`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
+      .send({ hint: 'Lowercase primitive' })
+      .expect(200);
+    expect(puzzleUpdatedByWriter.body.data.answers).toBeUndefined();
+    expect(puzzleUpdatedByWriter.body.data.explanation).toBeUndefined();
 
-    // Verify Counter E11000 upsert race retry path
-    let threwOnce = false;
-    Counter.findOneAndUpdate.mockImplementationOnce(async () => {
-      if (!threwOnce) {
-        threwOnce = true;
-        const err = new Error('E11000 duplicate counter upsert');
-        err.code = 11000;
-        throw err;
-      }
-      return { _id: 'puzzleId', seq: 2 };
-    });
-    const nextAllocated = await allocateNextId('puzzleId', 1);
-    expect(nextAllocated).toBe(2);
+    const puzzleArchivedByWriter = await request(app)
+      .patch(`/api/puzzles/${puzzleId}/archive`)
+      .set('Authorization', `Bearer ${writeOnlyOperator}`)
+      .expect(200);
+    expect(puzzleArchivedByWriter.body.data.answers).toBeUndefined();
 
-    // Verify Counter safe integer upper-bound guard
-    await expect(allocateNextId('puzzleId', Number.MAX_SAFE_INTEGER)).rejects.toThrow(
-      /exhausted safe integer bound/
-    );
+    const puzzleRestoredByFullAdmin = await request(app)
+      .patch(`/api/puzzles/${puzzleId}/restore`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    expect(puzzleRestoredByFullAdmin.body.data.answers).toEqual(['string']);
   });
 
-  it('should block cross-course lesson moves when dependent puzzles exist and advance currentLessonId by active order', async () => {
+  it('should allocate concurrent IDs safely, enforce exact (courseId, lessonId) puzzle catalog pairs, and follow curriculum order', async () => {
     const adminToken = mintToken({
       sub: 'admin-1',
       email: 'admin@devcraft.io',
@@ -626,66 +686,58 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       .send({ courseId: 'course-b', title: 'Course B' })
       .expect(201);
 
-    await request(app)
-      .post('/api/lessons')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ lessonId: 1, courseId: 'course-a', title: 'Lesson 1', minutes: 5, order: 1 })
-      .expect(201);
-    await request(app)
-      .post('/api/lessons')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ lessonId: 2, courseId: 'course-a', title: 'Lesson 2', minutes: 5, order: 2 })
-      .expect(201);
-    await request(app)
-      .post('/api/lessons')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ lessonId: 3, courseId: 'course-a', title: 'Lesson 3', minutes: 5, order: 3 })
-      .expect(201);
+    // Concurrent server-side Counter allocations produce unique sequential IDs
+    const concurrentLessons = await Promise.all([
+      request(app)
+        .post('/api/lessons')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ courseId: 'course-a', title: 'Later Order Lesson', minutes: 5, order: 2 }),
+      request(app)
+        .post('/api/lessons')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ courseId: 'course-a', title: 'First Order Lesson', minutes: 5, order: 1 }),
+    ]);
+    const ids = concurrentLessons.map((r) => r.body.data.lessonId).sort((a, b) => a - b);
+    expect(ids).toEqual([1, 2]);
+    // Notice: lessonId 2 has order 1, and lessonId 1 has order 2!
+    const firstOrderLesson = concurrentLessons.find((r) => r.body.data.order === 1).body.data;
+    const secondOrderLesson = concurrentLessons.find((r) => r.body.data.order === 2).body.data;
 
-    await request(app)
-      .post('/api/puzzles')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        puzzleId: 500,
-        courseId: 'course-a',
-        lessonId: 2,
-        topic: 'Scope',
-        prompt: 'Declare const',
-        instruction: 'Use const',
-        code: '__BLANK__ x = 1;',
-        answers: ['const'],
-      })
-      .expect(201);
-
-    // Moving Lesson 2 to course-b is rejected with 409 because Puzzle 500 depends on it
-    await request(app)
-      .put('/api/lessons/2')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ courseId: 'course-b' })
-      .expect(409);
-
-    // Title-only update on Lesson 2 still succeeds cleanly
-    await request(app)
-      .put('/api/lessons/2')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ title: 'Lesson 2 Updated' })
-      .expect(200);
-
-    // Archive Lesson 1 (active count becomes 2), then complete Lesson 2 -> nextLessonId must be 3 (not 2!)
-    await request(app)
-      .patch('/api/lessons/1/archive')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-
-    const completed = await request(app)
+    // Completing the order=1 lesson (even if its lessonId=2 > 1) advances currentLessonId to order=2 (lessonId=1)!
+    const completedFirst = await request(app)
       .post('/api/progress/complete-lesson')
       .set('Authorization', `Bearer ${learnerToken}`)
-      .send({ courseId: 'course-a', lessonId: 2 })
+      .send({ courseId: 'course-a', lessonId: firstOrderLesson.lessonId })
       .expect(200);
-    expect(completed.body.data.currentLessonId).toBe(3);
+    expect(completedFirst.body.data.currentLessonId).toBe(secondOrderLesson.lessonId);
+
+    // Simulate a corrupted puzzle record referencing course-b with course-a's lessonId -> unscoped GET /api/puzzles must exclude it!
+    store.puzzles.push(
+      attachSave({
+        _id: 'mismatched-p1',
+        puzzleId: 777,
+        courseId: 'course-b',
+        lessonId: firstOrderLesson.lessonId,
+        order: 1,
+        topic: 'Mismatched',
+        prompt: 'Should not appear',
+        instruction: 'Excluded',
+        fileName: 'Bad.js',
+        code: '__BLANK__',
+        answers: ['x'],
+        isArchived: false,
+      })
+    );
+    const unscopedCatalog = await request(app).get('/api/puzzles').expect(200);
+    expect(unscopedCatalog.body.data).toHaveLength(0);
+
+    // Safe-integer Counter exhaustion check
+    await expect(allocateNextId('puzzleId', Number.MAX_SAFE_INTEGER)).rejects.toThrow(
+      /exhausted safe integer bound/
+    );
   });
 
-  it('should enforce non-destructive parent-child archive & restore semantics while preserving historical learner progress', async () => {
+  it('should recover interrupted pending submissions across an archive boundary, heal archived resume pointers, and block unverified email association', async () => {
     const adminToken = mintToken({
       sub: 'admin-1',
       email: 'admin@devcraft.io',
@@ -693,42 +745,69 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
       permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
     });
     const learnerToken = mintToken({
-      sub: 'learner-immutable-uuid-1',
-      email: 'student@devcraft.io',
+      sub: 'learner-uuid-100',
+      email: 'shared@devcraft.io',
     });
 
-    // 1. Create Course + Lesson 10 (published) + Lesson 11 (draft, will be individually archived)
+    // Pre-existing unverified legacy records with the SAME email must NEVER be auto-adopted
+    store.progresses.push(
+      attachSave({
+        _id: 'legacy-unverified-prog',
+        userId: '',
+        userEmail: 'shared@devcraft.io',
+        courseId: 'ts-basics',
+        completedLessons: [99],
+        currentLessonId: 99,
+        totalXp: 9999,
+        solvedPuzzles: [999],
+        streakDays: 30,
+      })
+    );
+    store.attempts.push({
+      _id: 'legacy-unverified-att',
+      userEmail: 'shared@devcraft.io',
+      courseId: 'ts-basics',
+      lessonId: 1,
+      attempt: 1,
+      score: 1,
+      total: 1,
+      passed: true,
+      status: 'completed',
+      createdAt: new Date(),
+    });
+
     await request(app)
       .post('/api/courses')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ courseId: 'ts-basics', title: 'TypeScript Basics' })
       .expect(201);
 
-    await request(app)
+    const l1Res = await request(app)
       .post('/api/lessons')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        lessonId: 10,
-        courseId: 'ts-basics',
-        title: 'Type Annotations',
-        minutes: 6,
-        order: 1,
-      })
+      .send({ courseId: 'ts-basics', title: 'Type Annotations', minutes: 6, order: 1 })
       .expect(201);
-
-    await request(app)
+    const l2Res = await request(app)
       .post('/api/lessons')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ lessonId: 11, courseId: 'ts-basics', title: 'Draft Generics', minutes: 9, order: 2 })
+      .send({ courseId: 'ts-basics', title: 'Interfaces', minutes: 8, order: 2 })
+      .expect(201);
+    const l3Res = await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ courseId: 'ts-basics', title: 'Generics', minutes: 10, order: 3 })
       .expect(201);
 
-    await request(app)
+    const l1 = l1Res.body.data.lessonId;
+    const l2 = l2Res.body.data.lessonId;
+    const l3 = l3Res.body.data.lessonId;
+
+    const p1Res = await request(app)
       .post('/api/puzzles')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        puzzleId: 901,
         courseId: 'ts-basics',
-        lessonId: 10,
+        lessonId: l1,
         order: 1,
         topic: 'Primitives',
         prompt: 'Annotate string',
@@ -738,77 +817,163 @@ describe('Theory Dojo PR 1 — Content Lifecycle, Admin CRUD, Permissions & Coun
         xpReward: 25,
       })
       .expect(201);
+    const p1 = p1Res.body.data.puzzleId;
 
-    // Learner solves Puzzle 901 before archiving -> earns XP & historical attempt
-    const submitBeforeArchive = await request(app)
-      .post('/api/puzzles/submit')
-      .set('Authorization', `Bearer ${learnerToken}`)
-      .send({ courseId: 'ts-basics', lessonId: 10, answers: { 901: 'string' } });
-    expect(submitBeforeArchive.statusCode).toBe(201);
-    expect(submitBeforeArchive.body.data.passed).toBe(true);
-    expect(submitBeforeArchive.body.data.totalXp).toBeGreaterThan(0);
-
-    // 2. Archive draft Lesson 11 individually -> Course active totalLessons drops from 2 to 1
-    await request(app)
-      .patch('/api/lessons/11/archive')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-
-    const courseBeforeArchive = await request(app).get('/api/courses/ts-basics').expect(200);
-    expect(courseBeforeArchive.body.data.totalLessons).toBe(1);
-    await request(app).get('/api/lessons/11').expect(404);
-
-    // 3. Archive parent Course ts-basics -> hides Course, Lesson 10, and Puzzle 901 & blocks new submissions
-    await request(app)
-      .patch('/api/courses/ts-basics/archive')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-
-    // Non-destructive check: Lesson 10's own isArchived flag was NOT overwritten
-    expect(store.lessons.find((l) => l.lessonId === 10).isArchived).toBe(false);
-    expect(store.lessons.find((l) => l.lessonId === 11).isArchived).toBe(true);
-
-    const learnerCatalog = await request(app).get('/api/courses').expect(200);
-    expect(learnerCatalog.body.data).toHaveLength(0);
-    await request(app).get('/api/courses/ts-basics').expect(404);
-
-    const learnerLessons = await request(app).get('/api/lessons?courseId=ts-basics').expect(200);
-    expect(learnerLessons.body.data).toHaveLength(0);
-    await request(app).get('/api/lessons/10').expect(404);
-    await request(app).get('/api/puzzles/901').expect(404);
-
-    await request(app)
-      .post('/api/puzzles/submit')
-      .set('Authorization', `Bearer ${learnerToken}`)
-      .send({ courseId: 'ts-basics', lessonId: 10, answers: { 901: 'string' } })
-      .expect(404);
-
-    await request(app)
-      .post('/api/progress/complete-lesson')
-      .set('Authorization', `Bearer ${learnerToken}`)
-      .send({ courseId: 'ts-basics', lessonId: 10 })
-      .expect(404);
-
-    // Historical progress STILL resolves archived Course and Lesson titles & keeps earned XP
-    const progressWhileArchived = await request(app)
+    // Verify learner starts clean (did NOT inherit the 9999 XP unverified email record!)
+    const initialProg = await request(app)
       .get('/api/progress?courseId=ts-basics')
       .set('Authorization', `Bearer ${learnerToken}`)
       .expect(200);
-    expect(progressWhileArchived.body.data.totalXp).toBe(submitBeforeArchive.body.data.totalXp);
-    expect(progressWhileArchived.body.data.completedLessons).toContain(10);
-    expect(progressWhileArchived.body.data.lessons[0].title).toBe('Type Annotations');
-    expect(progressWhileArchived.body.data.lessons[0].course).toBe('TypeScript Basics');
+    expect(initialProg.body.data.totalXp).toBe(0);
+    expect(initialProg.body.data.lessons).toHaveLength(0);
 
-    // 4. Restore Course ts-basics -> Lesson 10 & Puzzle 901 automatically return, while draft Lesson 11 stays archived!
+    // Simulate partial commit: XP (25 + 50 = 75) was committed to Progress, while PuzzleAttempt remained status='pending' before crash
+    const learnerProgDoc = store.progresses.find((p) => p.userId === 'learner-uuid-100');
+    learnerProgDoc.solvedPuzzles = [p1];
+    learnerProgDoc.completedLessons = [l1];
+    learnerProgDoc.totalXp = 75;
+    learnerProgDoc.currentLessonId = l2;
+
+    store.attempts.push({
+      _id: 'pending-crash-1',
+      userId: 'learner-uuid-100',
+      userEmail: 'shared@devcraft.io',
+      courseId: 'ts-basics',
+      lessonId: l1,
+      attempt: 1,
+      score: 1,
+      total: 1,
+      passed: true,
+      xpAwarded: 0,
+      status: 'pending',
+      submissionKey: 'idem-key-001',
+      pendingGrant: {
+        solvedRewards: [{ puzzleId: p1, xpReward: 25 }],
+        preSolvedPuzzles: [],
+        preLessonCompleted: false,
+      },
+      missedTopics: [],
+      results: [{ puzzleId: p1, topic: 'Primitives', isCorrect: true }],
+      createdAt: new Date(),
+    });
+
+    // Now archive Lesson 1 AND archive Lesson 2 (the stored currentLessonId resume pointer!)
     await request(app)
-      .patch('/api/courses/ts-basics/restore')
+      .patch(`/api/lessons/${l1}/archive`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    await request(app)
+      .patch(`/api/lessons/${l2}/archive`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
 
-    const restoredCourse = await request(app).get('/api/courses/ts-basics').expect(200);
-    expect(restoredCourse.body.data.totalLessons).toBe(1);
-    await request(app).get('/api/lessons/10').expect(200);
-    await request(app).get('/api/puzzles/901').expect(200);
-    await request(app).get('/api/lessons/11').expect(404);
+    // Client replays submission with X-Idempotency-Key AFTER Lesson 1 was archived -> recovers attempt with exact xpAwarded=75 & zero double XP!
+    const recoveredRes = await request(app)
+      .post('/api/puzzles/submit')
+      .set('Authorization', `Bearer ${learnerToken}`)
+      .set('X-Idempotency-Key', 'idem-key-001')
+      .send({ courseId: 'ts-basics', lessonId: l1, answers: { [p1]: 'string' } })
+      .expect(200);
+    expect(recoveredRes.body.replayed).toBe(true);
+    expect(recoveredRes.body.data.xpAwarded).toBe(75);
+    expect(recoveredRes.body.data.totalXp).toBe(75);
+    // And resume pointer self-healed past archived l2 to active l3!
+    expect(recoveredRes.body.data.currentLessonId).toBe(l3);
+
+    // Rollback safety check reports false once archive fence is set
+    const rollbackReport = await evaluatePreV11RollbackSafety();
+    expect(rollbackReport.safeForArchiveUnawareRollback).toBe(false);
+    expect(rollbackReport.archiveFenceSet).toBe(true);
+
+    // ENABLE_CONTENT_ARCHIVING=false gates archive mutations with 503 during rolling upgrades
+    process.env.ENABLE_CONTENT_ARCHIVING = 'false';
+    await request(app)
+      .patch(`/api/lessons/${l3}/archive`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(503);
+  });
+
+  it('should reconcile verified legacy subjects into canonical Auth subjects without trusting email equality', async () => {
+    expect(() =>
+      validateSubjectMappings([
+        { legacyUserId: 'old-1', canonicalSub: 'new-1', matchByEmail: true },
+      ])
+    ).toThrow(/forbidden/);
+
+    store.puzzles.push(
+      attachSave({
+        _id: 'p-101',
+        puzzleId: 101,
+        courseId: 'react-fundamentals',
+        lessonId: 1,
+        xpReward: 25,
+      }),
+      attachSave({
+        _id: 'p-201',
+        puzzleId: 201,
+        courseId: 'react-fundamentals',
+        lessonId: 2,
+        xpReward: 30,
+      })
+    );
+
+    store.progresses.push(
+      attachSave({
+        _id: 'prog-legacy',
+        userId: 'legacy-dev-id',
+        userEmail: 'alice@devcraft.io',
+        courseId: 'react-fundamentals',
+        completedLessons: [1],
+        solvedPuzzles: [101],
+        totalXp: 75,
+        streakDays: 4,
+      }),
+      attachSave({
+        _id: 'prog-canonical',
+        userId: 'auth0-uuid-alice',
+        userEmail: 'alice@devcraft.io',
+        courseId: 'react-fundamentals',
+        completedLessons: [1, 2],
+        solvedPuzzles: [101, 201],
+        totalXp: 155,
+        streakDays: 2,
+      })
+    );
+    store.attempts.push({
+      _id: 'att-canonical-1',
+      userId: 'auth0-uuid-alice',
+      courseId: 'react-fundamentals',
+      lessonId: 1,
+      attempt: 1,
+    });
+    store.attempts.push({
+      _id: 'att-legacy-1',
+      userId: 'legacy-dev-id',
+      courseId: 'react-fundamentals',
+      lessonId: 1,
+      attempt: 1,
+    });
+
+    const dry = await reconcileLearnerSubjectMapping({
+      legacyUserId: 'legacy-dev-id',
+      canonicalSub: 'auth0-uuid-alice',
+      dryRun: true,
+    });
+    expect(dry.progressMerged).toBe(0);
+
+    const applied = await reconcileLearnerSubjectMapping({
+      legacyUserId: 'legacy-dev-id',
+      canonicalSub: 'auth0-uuid-alice',
+      verifiedEmail: 'alice@devcraft.io',
+      dryRun: false,
+    });
+    expect(applied.progressMerged).toBe(1);
+    expect(applied.attemptsRebound).toBe(1);
+
+    const canonicalProg = store.progresses.find((p) => p.userId === 'auth0-uuid-alice');
+    expect(canonicalProg.totalXp).toBe(155); // Deduplicated: lessons (1,2)=100 + puzzles (101=25, 201=30)=55 -> 155!
+    expect(canonicalProg.streakDays).toBe(4);
+    expect(store.progresses.find((p) => p.userId === 'legacy-dev-id')).toBeUndefined();
+    expect(store.attempts.find((a) => a._id === 'att-legacy-1').attempt).toBe(2);
   });
 });

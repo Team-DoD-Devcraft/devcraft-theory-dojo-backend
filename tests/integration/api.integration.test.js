@@ -7,6 +7,7 @@ const app = require('../../src/app');
 const Progress = require('../../src/models/Progress');
 const PuzzleAttempt = require('../../src/models/PuzzleAttempt');
 const { signDevToken } = require('../../src/utils/jwt');
+const { upsertStarterCurriculum } = require('../../src/seeds/seedData');
 
 jest.setTimeout(20000);
 
@@ -14,20 +15,41 @@ const TEST_USER_EMAIL = `jest.learner.${Date.now()}@devcraft.io`;
 let authToken = '';
 let dbReady = false;
 
+function resolveSafeIsolatedTestMongoUri() {
+  const raw = (process.env.MONGO_URI_TEST || '').trim();
+  if (!raw) return '';
+
+  if (
+    (/mongodb\+srv:\/\//i.test(raw) || /\.mongodb\.net/i.test(raw)) &&
+    process.env.ALLOW_REMOTE_TEST_DB !== 'true'
+  ) {
+    throw new Error(
+      'Refusing to run automated tests against a MongoDB Atlas URI. Point MONGO_URI_TEST at an isolated local/CI MongoDB instance.'
+    );
+  }
+  return raw;
+}
+
 beforeAll(async () => {
-  const testMongoUri = (process.env.MONGO_URI_TEST || process.env.MONGO_URI || '').trim();
+  const testMongoUri = resolveSafeIsolatedTestMongoUri();
   if (testMongoUri) {
     try {
       await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
       dbReady = mongoose.connection.readyState === 1;
-    } catch {
+      if (dbReady) {
+        await upsertStarterCurriculum();
+      }
+    } catch (err) {
+      if (/Refusing to run automated tests/i.test(err?.message || '')) {
+        throw err;
+      }
       dbReady = false;
       if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect().catch(() => {});
       }
     }
   }
-}, 15000);
+}, 20000);
 
 afterAll(async () => {
   if (dbReady) {

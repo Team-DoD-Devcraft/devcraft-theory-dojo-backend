@@ -1,7 +1,27 @@
 const Progress = require('../../src/models/Progress');
-const { awardBatchProgressAtomically } = require('../../src/services/progressService');
+const Lesson = require('../../src/models/Lesson');
+const {
+  getOrCreateProgress,
+  reconcileCurrentLessonByCurriculumOrder,
+  awardBatchProgressAtomically,
+} = require('../../src/services/progressService');
 
-describe('Atomic XP Deduplication Service (Unit)', () => {
+function makeLessonChain(items) {
+  const query = {
+    sort() {
+      return query;
+    },
+    select() {
+      return query;
+    },
+    then(resolve, reject) {
+      return Promise.resolve(items).then(resolve, reject);
+    },
+  };
+  return query;
+}
+
+describe('Atomic XP Deduplication & Curriculum-Order Progression (Unit)', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -9,12 +29,15 @@ describe('Atomic XP Deduplication Service (Unit)', () => {
   it('should prevent duplicate XP when concurrent requests race on the same puzzle', async () => {
     let solvedInDb = false;
 
+    jest.spyOn(Lesson, 'find').mockReturnValue(makeLessonChain([]));
     jest.spyOn(Progress, 'findOne').mockImplementation(async () => ({
       userId: 'user-1',
       userEmail: 'learner@devcraft.io',
       courseId: 'react-fundamentals',
       totalXp: solvedInDb ? 25 : 0,
       streakDays: 1,
+      completedLessons: [],
+      currentLessonId: 1,
       solvedPuzzles: solvedInDb ? [101] : [],
       save: jest.fn(),
     }));
@@ -55,5 +78,61 @@ describe('Atomic XP Deduplication Service (Unit)', () => {
       { $addToSet: { solvedPuzzles: 101 }, $inc: { totalXp: 25 } },
       { new: true }
     );
+  });
+
+  it('should advance currentLessonId from higher ID (3) to lower ID (2) when curriculum order requires it', async () => {
+    const progressState = {
+      userId: 'user-order',
+      courseId: 'custom-course',
+      completedLessons: [3],
+      currentLessonId: 3,
+      totalXp: 50,
+    };
+
+    jest.spyOn(Lesson, 'find').mockReturnValue(
+      makeLessonChain([
+        { lessonId: 3, order: 1, isArchived: false },
+        { lessonId: 2, order: 2, isArchived: false },
+      ])
+    );
+    jest.spyOn(Progress, 'findOne').mockImplementation(async () => progressState);
+    const updateOneSpy = jest
+      .spyOn(Progress, 'updateOne')
+      .mockImplementation(async (_filter, update) => {
+        if (update.$set?.currentLessonId !== undefined) {
+          progressState.currentLessonId = update.$set.currentLessonId;
+        }
+        return { modifiedCount: 1 };
+      });
+
+    const reconciled = await reconcileCurrentLessonByCurriculumOrder('user-order', 'custom-course');
+    expect(updateOneSpy).toHaveBeenCalledTimes(1);
+    expect(reconciled.currentLessonId).toBe(2);
+    expect(reconciled.totalXp).toBe(50);
+  });
+
+  it('should never auto-adopt legacy Progress records by unverified email equality', async () => {
+    jest.spyOn(Progress, 'findOne').mockResolvedValue(null);
+    const upsertSpy = jest
+      .spyOn(Progress, 'findOneAndUpdate')
+      .mockImplementation(async (filter) => ({
+        userId: filter.userId,
+        courseId: filter.courseId,
+        totalXp: 0,
+        completedLessons: [],
+        solvedPuzzles: [],
+      }));
+
+    const doc = await getOrCreateProgress(
+      { userId: 'canonical-sub-1', email: 'victim@devcraft.io' },
+      'react-fundamentals'
+    );
+
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(upsertSpy.mock.calls[0][0]).toEqual({
+      userId: 'canonical-sub-1',
+      courseId: 'react-fundamentals',
+    });
+    expect(doc.userId).toBe('canonical-sub-1');
   });
 });
