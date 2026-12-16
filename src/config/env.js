@@ -46,12 +46,14 @@ function getEnvConfig() {
   const jwtPublicKey = (process.env.JWT_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim();
   const jwtPrivateKey = (process.env.JWT_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
   const enableDevSession = isDevOrTest && process.env.ENABLE_DEV_SESSION !== 'false';
+  const enableContentArchiving = process.env.ENABLE_CONTENT_ARCHIVING !== 'false';
   const allowedVideoHosts = parseAllowedVideoHosts(process.env.ALLOWED_VIDEO_HOSTS);
 
   return {
     nodeEnv,
     isProduction,
     isStaging,
+    isDevOrTest,
     isDeployedEnv,
     port,
     mongoUri,
@@ -62,6 +64,7 @@ function getEnvConfig() {
     jwtPublicKey,
     jwtPrivateKey,
     enableDevSession,
+    enableContentArchiving,
     allowedVideoHosts,
   };
 }

@@ -589,6 +589,84 @@ const puzzlesSeed = [
   },
 ];
 
+async function upsertStarterCurriculum() {
+  // Safe, idempotent upserts — never wipes user Progress or PuzzleAttempts
+  await Course.bulkWrite(
+    coursesSeed.map((c) => ({
+      updateOne: {
+        filter: { courseId: c.courseId },
+        update: {
+          $set: c,
+          $setOnInsert: { isArchived: false, archivedAt: null },
+        },
+        upsert: true,
+      },
+    }))
+  );
+
+  await Lesson.bulkWrite(
+    lessonsSeed.map((l) => ({
+      updateOne: {
+        filter: { lessonId: l.lessonId },
+        update: {
+          $set: l,
+          $setOnInsert: { isArchived: false, archivedAt: null },
+        },
+        upsert: true,
+      },
+    }))
+  );
+
+  await Puzzle.bulkWrite(
+    puzzlesSeed.map((p) => ({
+      updateOne: {
+        filter: { puzzleId: p.puzzleId },
+        update: {
+          $set: p,
+          $setOnInsert: { isArchived: false, archivedAt: null },
+        },
+        upsert: true,
+      },
+    }))
+  );
+
+  await Promise.all([
+    Course.updateMany(
+      { isArchived: { $exists: false } },
+      { $set: { isArchived: false, archivedAt: null } }
+    ),
+    Lesson.updateMany(
+      { isArchived: { $exists: false } },
+      { $set: { isArchived: false, archivedAt: null } }
+    ),
+    Puzzle.updateMany(
+      { isArchived: { $exists: false } },
+      { $set: { isArchived: false, archivedAt: null } }
+    ),
+  ]);
+
+  const [highestLesson, highestPuzzle] = await Promise.all([
+    Lesson.findOne().sort({ lessonId: -1 }).select('lessonId'),
+    Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId'),
+  ]);
+
+  const maxLessonFloor = Math.max(
+    highestLesson?.lessonId || 0,
+    ...lessonsSeed.map((l) => l.lessonId)
+  );
+  const maxPuzzleFloor = Math.max(
+    highestPuzzle?.puzzleId || 0,
+    ...puzzlesSeed.map((p) => p.puzzleId)
+  );
+
+  await Promise.all([
+    syncCounterFloor('lessonId', maxLessonFloor),
+    syncCounterFloor('puzzleId', maxPuzzleFloor),
+  ]);
+
+  return { maxLessonFloor, maxPuzzleFloor };
+}
+
 const seedDB = async () => {
   const envName = (process.env.NODE_ENV || 'development').trim().toLowerCase();
   if (
@@ -610,79 +688,7 @@ const seedDB = async () => {
     await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
     console.log(`[Seed] Connected to database: ${mongoose.connection.name}`);
 
-    // Safe, idempotent upserts — never wipes user Progress or PuzzleAttempts
-    await Course.bulkWrite(
-      coursesSeed.map((c) => ({
-        updateOne: {
-          filter: { courseId: c.courseId },
-          update: {
-            $set: c,
-            $setOnInsert: { isArchived: false, archivedAt: null },
-          },
-          upsert: true,
-        },
-      }))
-    );
-
-    await Lesson.bulkWrite(
-      lessonsSeed.map((l) => ({
-        updateOne: {
-          filter: { lessonId: l.lessonId },
-          update: {
-            $set: l,
-            $setOnInsert: { isArchived: false, archivedAt: null },
-          },
-          upsert: true,
-        },
-      }))
-    );
-
-    await Puzzle.bulkWrite(
-      puzzlesSeed.map((p) => ({
-        updateOne: {
-          filter: { puzzleId: p.puzzleId },
-          update: {
-            $set: p,
-            $setOnInsert: { isArchived: false, archivedAt: null },
-          },
-          upsert: true,
-        },
-      }))
-    );
-
-    await Promise.all([
-      Course.updateMany(
-        { isArchived: { $exists: false } },
-        { $set: { isArchived: false, archivedAt: null } }
-      ),
-      Lesson.updateMany(
-        { isArchived: { $exists: false } },
-        { $set: { isArchived: false, archivedAt: null } }
-      ),
-      Puzzle.updateMany(
-        { isArchived: { $exists: false } },
-        { $set: { isArchived: false, archivedAt: null } }
-      ),
-    ]);
-
-    const [highestLesson, highestPuzzle] = await Promise.all([
-      Lesson.findOne().sort({ lessonId: -1 }).select('lessonId'),
-      Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId'),
-    ]);
-
-    const maxLessonFloor = Math.max(
-      highestLesson?.lessonId || 0,
-      ...lessonsSeed.map((l) => l.lessonId)
-    );
-    const maxPuzzleFloor = Math.max(
-      highestPuzzle?.puzzleId || 0,
-      ...puzzlesSeed.map((p) => p.puzzleId)
-    );
-
-    await Promise.all([
-      syncCounterFloor('lessonId', maxLessonFloor),
-      syncCounterFloor('puzzleId', maxPuzzleFloor),
-    ]);
+    const { maxLessonFloor, maxPuzzleFloor } = await upsertStarterCurriculum();
 
     console.log(
       `[Seed] Upserted ${coursesSeed.length} course, ${lessonsSeed.length} lessons, and ${puzzlesSeed.length} puzzles cleanly (counters synced: lessonId>=${maxLessonFloor}, puzzleId>=${maxPuzzleFloor}).`
@@ -695,4 +701,13 @@ const seedDB = async () => {
   }
 };
 
-seedDB();
+if (require.main === module) {
+  seedDB();
+}
+
+module.exports = {
+  coursesSeed,
+  lessonsSeed,
+  puzzlesSeed,
+  upsertStarterCurriculum,
+};

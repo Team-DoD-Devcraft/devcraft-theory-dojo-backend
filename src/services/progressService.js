@@ -1,7 +1,10 @@
 const Progress = require('../models/Progress');
+const Lesson = require('../models/Lesson');
+const PuzzleAttempt = require('../models/PuzzleAttempt');
 
 // Timezone policy: all streakDays and weeklyActivity calculations use UTC calendar dates.
 const DAY_INDEX_MAP = [6, 0, 1, 2, 3, 4, 5]; // Map UTC getUTCDay() (0=Sun..6=Sat) to M..S (0..6)
+const LESSON_COMPLETION_XP = 50;
 
 function getTodayDateString() {
   return new Date().toISOString().slice(0, 10);
@@ -25,13 +28,65 @@ function defaultWeek() {
   ];
 }
 
+function isAfterInCurriculumOrder(candidate, reference) {
+  if (candidate.order !== reference.order) {
+    return candidate.order > reference.order;
+  }
+  return candidate.lessonId > reference.lessonId;
+}
+
+function computeTargetActiveLessonIndex(allLessonsSorted, activeLessonsSorted, progressDoc) {
+  if (!Array.isArray(activeLessonsSorted) || activeLessonsSorted.length === 0) {
+    return -1;
+  }
+
+  const completedSet = new Set(progressDoc?.completedLessons || []);
+  const storedId = progressDoc?.currentLessonId;
+  const storedActiveIdx = activeLessonsSorted.findIndex((l) => l.lessonId === storedId);
+
+  if (completedSet.size === 0) {
+    return storedActiveIdx >= 0 ? storedActiveIdx : 0;
+  }
+
+  let furthestCompleted = null;
+  for (const lesson of allLessonsSorted) {
+    if (completedSet.has(lesson.lessonId)) {
+      if (!furthestCompleted || isAfterInCurriculumOrder(lesson, furthestCompleted)) {
+        furthestCompleted = lesson;
+      }
+    }
+  }
+
+  if (furthestCompleted) {
+    const nextAfterIdx = activeLessonsSorted.findIndex(
+      (l) => !completedSet.has(l.lessonId) && isAfterInCurriculumOrder(l, furthestCompleted)
+    );
+    if (nextAfterIdx >= 0) {
+      return nextAfterIdx;
+    }
+  }
+
+  const firstUncompletedIdx = activeLessonsSorted.findIndex((l) => !completedSet.has(l.lessonId));
+  if (firstUncompletedIdx >= 0) {
+    return firstUncompletedIdx;
+  }
+
+  return activeLessonsSorted.length - 1;
+}
+
 async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
-  const userId = String(user?.userId || user?.email || '').trim();
+  const userId = String(user?.userId || '').trim();
+  if (!userId) {
+    const err = new Error('Authenticated immutable userId is required.');
+    err.statusCode = 401;
+    throw err;
+  }
+
   const userEmail = String(user?.email || '')
     .trim()
     .toLowerCase();
 
-  let existing = await Progress.findOne({ userId, courseId });
+  const existing = await Progress.findOne({ userId, courseId });
   if (existing) {
     if (userEmail && existing.userEmail !== userEmail) {
       existing.userEmail = userEmail;
@@ -40,16 +95,7 @@ async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
     return existing;
   }
 
-  // Migrate legacy records created solely by userEmail if no userId document exists yet
-  if (userEmail) {
-    const legacy = await Progress.findOneAndUpdate(
-      { userEmail, courseId, $or: [{ userId: { $exists: false } }, { userId: '' }] },
-      { $set: { userId, userEmail } },
-      { new: true }
-    );
-    if (legacy) return legacy;
-  }
-
+  // Security: never auto-adopt legacy Progress records by unverified email equality.
   return Progress.findOneAndUpdate(
     { userId, courseId },
     {
@@ -70,12 +116,68 @@ async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
   );
 }
 
+async function reconcileCurrentLessonByCurriculumOrder(userId, courseId) {
+  const allLessons = await Lesson.find({ courseId })
+    .sort({ order: 1, lessonId: 1 })
+    .select('lessonId order isArchived');
+
+  if (!Array.isArray(allLessons) || allLessons.length === 0) {
+    return Progress.findOne({ userId, courseId });
+  }
+
+  const activeLessons = allLessons.filter((l) => !l.isArchived);
+  if (activeLessons.length === 0) {
+    return Progress.findOne({ userId, courseId });
+  }
+
+  const progress = await Progress.findOne({ userId, courseId });
+  if (!progress) {
+    return null;
+  }
+
+  const completedSet = new Set(progress.completedLessons || []);
+  const storedActiveIdx = activeLessons.findIndex((l) => l.lessonId === progress.currentLessonId);
+  const targetIdx = computeTargetActiveLessonIndex(allLessons, activeLessons, progress);
+
+  if (targetIdx < 0) {
+    return progress;
+  }
+
+  const targetLessonId = activeLessons[targetIdx].lessonId;
+  const needsUpdate =
+    storedActiveIdx === -1 ||
+    (completedSet.has(progress.currentLessonId) && progress.currentLessonId !== targetLessonId) ||
+    storedActiveIdx < targetIdx;
+
+  if (!needsUpdate || progress.currentLessonId === targetLessonId) {
+    return progress;
+  }
+
+  // Only block overwriting if a concurrent writer has already advanced to an active uncompleted lesson at or ahead of targetIdx
+  const nonRegressingAheadIds = activeLessons
+    .slice(targetIdx)
+    .map((l) => l.lessonId)
+    .filter((id) => !completedSet.has(id) || id === targetLessonId);
+
+  await Progress.updateOne(
+    {
+      userId,
+      courseId,
+      currentLessonId: { $nin: nonRegressingAheadIds },
+    },
+    {
+      $set: { currentLessonId: targetLessonId },
+    }
+  );
+
+  return Progress.findOne({ userId, courseId });
+}
+
 async function recordDailyActivityAtomically(userId, courseId) {
   const today = getTodayDateString();
   const yesterday = getYesterdayDateString();
   const dayIdx = DAY_INDEX_MAP[new Date().getUTCDay()];
 
-  // Ensure weeklyActivity has 7 items before indexed update
   await Progress.updateOne(
     {
       userId,
@@ -90,7 +192,6 @@ async function recordDailyActivityAtomically(userId, courseId) {
     { $set: { [`weeklyActivity.${dayIdx}.active`]: true } }
   );
 
-  // Atomically advance streak once per UTC calendar day
   const continuedStreak = await Progress.findOneAndUpdate(
     { userId, courseId, lastActiveDate: yesterday },
     { $set: { lastActiveDate: today }, $inc: { streakDays: 1 } },
@@ -114,7 +215,6 @@ async function awardBatchProgressAtomically({
   lessonId,
   solvedRewards = [],
   lessonCompleted = false,
-  nextLessonId = 1,
 }) {
   const base = await getOrCreateProgress(user, courseId);
   const userId = base.userId;
@@ -140,26 +240,21 @@ async function awardBatchProgressAtomically({
       { userId, courseId, completedLessons: { $ne: lessonId } },
       {
         $addToSet: { completedLessons: lessonId },
-        $inc: { totalXp: 50 },
-        $max: { currentLessonId: nextLessonId },
+        $inc: { totalXp: LESSON_COMPLETION_XP },
       },
       { new: true }
     );
     if (wonLesson) {
-      xpAwarded += 50;
+      xpAwarded += LESSON_COMPLETION_XP;
     }
   }
 
+  await reconcileCurrentLessonByCurriculumOrder(userId, courseId);
   const freshProgress = await recordDailyActivityAtomically(userId, courseId);
   return { progress: freshProgress, xpAwarded };
 }
 
-async function completeLessonAtomically({
-  user,
-  courseId = 'react-fundamentals',
-  lessonId,
-  nextLessonId,
-}) {
+async function completeLessonAtomically({ user, courseId = 'react-fundamentals', lessonId }) {
   const base = await getOrCreateProgress(user, courseId);
   const userId = base.userId;
   let xpAwarded = 0;
@@ -168,24 +263,115 @@ async function completeLessonAtomically({
     { userId, courseId, completedLessons: { $ne: lessonId } },
     {
       $addToSet: { completedLessons: lessonId },
-      $inc: { totalXp: 50 },
-      $max: { currentLessonId: nextLessonId },
+      $inc: { totalXp: LESSON_COMPLETION_XP },
     },
     { new: true }
   );
 
   if (wonLesson) {
-    xpAwarded = 50;
+    xpAwarded = LESSON_COMPLETION_XP;
   }
 
+  await reconcileCurrentLessonByCurriculumOrder(userId, courseId);
   const freshProgress = await recordDailyActivityAtomically(userId, courseId);
   return { progress: freshProgress, xpAwarded };
 }
 
+function computeAttributedXpFromSnapshot(pendingGrant, progressDoc, lessonId, passed) {
+  if (!pendingGrant || !progressDoc) return 0;
+
+  const preSolvedSet = new Set(pendingGrant.preSolvedPuzzles || []);
+  const postSolvedSet = new Set(progressDoc.solvedPuzzles || []);
+  let attributedXp = 0;
+
+  for (const item of pendingGrant.solvedRewards || []) {
+    const reward = Number(item.xpReward) || 25;
+    if (!preSolvedSet.has(item.puzzleId) && postSolvedSet.has(item.puzzleId)) {
+      attributedXp += reward;
+    }
+  }
+
+  const postCompletedSet = new Set(progressDoc.completedLessons || []);
+  if (passed && !pendingGrant.preLessonCompleted && postCompletedSet.has(lessonId)) {
+    attributedXp += LESSON_COMPLETION_XP;
+  }
+
+  return attributedXp;
+}
+
+async function finalizePendingAttemptAtomically(user, attemptDoc) {
+  if (!attemptDoc || attemptDoc.status === 'completed') {
+    const progress = await getOrCreateProgress(user, attemptDoc?.courseId || 'react-fundamentals');
+    return { attemptDoc, progress };
+  }
+
+  const pendingGrant = attemptDoc.pendingGrant || {
+    solvedRewards: [],
+    preSolvedPuzzles: [],
+    preLessonCompleted: false,
+  };
+
+  const { progress, xpAwarded: liveAwarded } = await awardBatchProgressAtomically({
+    user,
+    courseId: attemptDoc.courseId,
+    lessonId: attemptDoc.lessonId,
+    solvedRewards: pendingGrant.solvedRewards || [],
+    lessonCompleted: Boolean(attemptDoc.passed),
+  });
+
+  const snapshotXp = computeAttributedXpFromSnapshot(
+    pendingGrant,
+    progress,
+    attemptDoc.lessonId,
+    Boolean(attemptDoc.passed)
+  );
+  const finalXpAwarded = Math.max(liveAwarded, snapshotXp);
+
+  const finalized = await PuzzleAttempt.findOneAndUpdate(
+    { _id: attemptDoc._id },
+    {
+      $set: {
+        status: 'completed',
+        xpAwarded: finalXpAwarded,
+      },
+      $unset: {
+        pendingGrant: 1,
+      },
+    },
+    { new: true }
+  );
+
+  return {
+    attemptDoc: finalized || attemptDoc,
+    progress,
+  };
+}
+
+async function recoverPendingAttemptsForUser(user, courseId) {
+  const userId = String(user?.userId || '').trim();
+  if (!userId) return [];
+
+  const filter = { userId, status: 'pending' };
+  if (courseId) filter.courseId = courseId;
+
+  const pendingAttempts = await PuzzleAttempt.find(filter).sort({ createdAt: 1 });
+  const recovered = [];
+  for (const pending of pendingAttempts) {
+    const res = await finalizePendingAttemptAtomically(user, pending);
+    recovered.push(res);
+  }
+  return recovered;
+}
+
 module.exports = {
+  LESSON_COMPLETION_XP,
+  computeTargetActiveLessonIndex,
   getOrCreateProgress,
+  reconcileCurrentLessonByCurriculumOrder,
   recordDailyActivityAtomically,
   awardBatchProgressAtomically,
   completeLessonAtomically,
+  finalizePendingAttemptAtomically,
+  recoverPendingAttemptsForUser,
   defaultWeek,
 };

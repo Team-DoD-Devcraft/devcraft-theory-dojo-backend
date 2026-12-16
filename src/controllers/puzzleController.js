@@ -2,15 +2,19 @@ const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Puzzle = require('../models/Puzzle');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
-const { allocateNextId, syncCounterFloor } = require('../models/Counter');
-const { resolveNextActiveLessonId } = require('./lessonController');
+const { allocateNextId, markArchiveFeatureActive } = require('../models/Counter');
+const { parseIdempotencyKeyHeader } = require('../middleware/validate');
 const { gradePuzzleBatch } = require('../services/gradingService');
-const { awardBatchProgressAtomically } = require('../services/progressService');
+const {
+  getOrCreateProgress,
+  finalizePendingAttemptAtomically,
+} = require('../services/progressService');
 const {
   parsePagination,
   formatPaginatedResponse,
   toPuzzleDto,
   toAdminPuzzleDto,
+  toPuzzleMutationDto,
 } = require('../utils/dtos');
 
 async function isParentHierarchyActive(courseId, lessonId) {
@@ -19,6 +23,24 @@ async function isParentHierarchyActive(courseId, lessonId) {
     Lesson.exists({ lessonId, courseId, isArchived: { $ne: true } }),
   ]);
   return Boolean(courseActive && lessonActive);
+}
+
+function formatSubmissionPayload(attemptDoc, progressDoc, extra = {}) {
+  return {
+    attemptId: attemptDoc._id,
+    attempt: attemptDoc.attempt,
+    score: attemptDoc.score,
+    total: attemptDoc.total,
+    passed: attemptDoc.passed,
+    xpAwarded: attemptDoc.xpAwarded || 0,
+    missedTopics: attemptDoc.missedTopics || [],
+    results: attemptDoc.results || [],
+    streakDays: progressDoc.streakDays || 0,
+    totalXp: progressDoc.totalXp || 0,
+    completedLessons: progressDoc.completedLessons || [],
+    currentLessonId: progressDoc.currentLessonId || 1,
+    ...extra,
+  };
 }
 
 // @desc    Get active puzzles for active courses/lessons (DTO strips answers & explanation)
@@ -45,16 +67,18 @@ exports.getPuzzles = async (req, res, next) => {
       lessonFilter.lessonId = Number(lessonId);
     }
 
-    const activeLessons = await Lesson.find(lessonFilter).select('lessonId');
-    const activeLessonIds = activeLessons.map((l) => l.lessonId);
-    if (activeLessonIds.length === 0) {
+    const activeLessons = await Lesson.find(lessonFilter).select('courseId lessonId');
+    if (activeLessons.length === 0) {
       return res.status(200).json(formatPaginatedResponse([], page, limit, 0));
     }
 
+    // Match exact (courseId, lessonId) parent pairs rather than independent $in sets
     const filter = {
-      courseId: { $in: activeCourseIds },
-      lessonId: { $in: activeLessonIds },
       isArchived: { $ne: true },
+      $or: activeLessons.map((l) => ({
+        courseId: l.courseId,
+        lessonId: l.lessonId,
+      })),
     };
 
     const [puzzles, total] = await Promise.all([
@@ -128,7 +152,7 @@ exports.getAdminPuzzleById = async (req, res, next) => {
   }
 };
 
-// @desc    Create new puzzle (verifies parent lesson belongs to courseId; auto-allocates puzzleId)
+// @desc    Create new puzzle (server-side Counter ID allocation; secrets gated on puzzle:read:admin)
 // @route   POST /api/puzzles
 exports.createPuzzle = async (req, res, next) => {
   try {
@@ -144,62 +168,45 @@ exports.createPuzzle = async (req, res, next) => {
     }
 
     const payload = { ...req.body };
-    const explicitIdProvided = payload.puzzleId !== undefined;
+    delete payload.puzzleId;
 
-    if (explicitIdProvided) {
-      const existingPuzzle = await Puzzle.exists({ puzzleId: payload.puzzleId });
-      if (existingPuzzle) {
-        return res.status(409).json({
-          success: false,
-          message: 'Resource with this identifier already exists.',
-        });
-      }
-      await syncCounterFloor('puzzleId', payload.puzzleId);
-    } else {
-      const highestPuzzle = await Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId');
-      payload.puzzleId = await allocateNextId('puzzleId', highestPuzzle?.puzzleId || 0);
-    }
+    const highestPuzzle = await Puzzle.findOne().sort({ puzzleId: -1 }).select('puzzleId');
+    payload.puzzleId = await allocateNextId('puzzleId', highestPuzzle?.puzzleId || 0);
 
     const puzzle = await Puzzle.create(payload);
 
-    return res.status(201).json({ success: true, data: toAdminPuzzleDto(puzzle) });
+    return res.status(201).json({
+      success: true,
+      data: toPuzzleMutationDto(puzzle, req.user),
+    });
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Update puzzle (puzzleId is immutable)
+// @desc    Update puzzle (puzzleId, courseId, and lessonId are immutable)
 // @route   PUT /api/puzzles/:puzzleId
 exports.updatePuzzle = async (req, res, next) => {
   try {
     const puzzleId = Number(req.params.puzzleId);
-    const existing = await Puzzle.findOne({ puzzleId });
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Puzzle not found' });
-    }
-
-    if (req.body.courseId !== undefined || req.body.lessonId !== undefined) {
-      const targetCourseId = req.body.courseId ?? existing.courseId;
-      const targetLessonId = req.body.lessonId ?? existing.lessonId;
-      const parentLessonExists = await Lesson.exists({
-        lessonId: targetLessonId,
-        courseId: targetCourseId,
-      });
-      if (!parentLessonExists) {
-        return res.status(404).json({
-          success: false,
-          message: 'Parent lesson not found in specified course',
-        });
-      }
-    }
+    const payload = { ...req.body };
+    delete payload.puzzleId;
+    delete payload.courseId;
+    delete payload.lessonId;
 
     const updated = await Puzzle.findOneAndUpdate(
       { puzzleId },
-      { $set: req.body },
+      { $set: payload },
       { new: true, runValidators: true }
     );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Puzzle not found' });
+    }
 
-    return res.status(200).json({ success: true, data: toAdminPuzzleDto(updated) });
+    return res.status(200).json({
+      success: true,
+      data: toPuzzleMutationDto(updated, req.user),
+    });
   } catch (error) {
     return next(error);
   }
@@ -215,13 +222,18 @@ exports.archivePuzzle = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Puzzle not found' });
     }
 
+    await markArchiveFeatureActive();
+
     if (!puzzle.isArchived) {
       puzzle.isArchived = true;
       puzzle.archivedAt = new Date();
       await puzzle.save();
     }
 
-    return res.status(200).json({ success: true, data: toAdminPuzzleDto(puzzle) });
+    return res.status(200).json({
+      success: true,
+      data: toPuzzleMutationDto(puzzle, req.user),
+    });
   } catch (error) {
     return next(error);
   }
@@ -243,13 +255,16 @@ exports.restorePuzzle = async (req, res, next) => {
       await puzzle.save();
     }
 
-    return res.status(200).json({ success: true, data: toAdminPuzzleDto(puzzle) });
+    return res.status(200).json({
+      success: true,
+      data: toPuzzleMutationDto(puzzle, req.user),
+    });
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Canonical server-side puzzle batch grading with atomic XP deduplication
+// @desc    Canonical server-side puzzle batch grading with two-phase idempotent attempt/XP recovery
 // @route   POST /api/puzzles/submit
 exports.submitPuzzleBatch = async (req, res, next) => {
   try {
@@ -257,16 +272,62 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     const { lessonId, courseId, answers } = req.body;
     const parsedLessonId = Number(lessonId);
 
-    const [courseActive, activeLesson] = await Promise.all([
-      Course.exists({ courseId, isArchived: { $ne: true } }),
-      Lesson.findOne({
-        lessonId: parsedLessonId,
-        courseId,
-        isArchived: { $ne: true },
-      }).select('lessonId order'),
-    ]);
+    const parsedHeader = parseIdempotencyKeyHeader(req.headers['x-idempotency-key']);
+    if (!parsedHeader.valid) {
+      return res.status(400).json({
+        success: false,
+        message: parsedHeader.message,
+      });
+    }
+    const submissionKey = parsedHeader.key;
 
-    if (!courseActive || !activeLesson) {
+    // 1. Idempotent replay / recovery by explicit X-Idempotency-Key (works even if curriculum was archived after acceptance)
+    if (submissionKey) {
+      const existingByKey = await PuzzleAttempt.findOne({ userId, submissionKey });
+      if (existingByKey) {
+        if (existingByKey.courseId !== courseId || existingByKey.lessonId !== parsedLessonId) {
+          return res.status(409).json({
+            success: false,
+            message: 'X-Idempotency-Key was already used for a different lesson submission.',
+          });
+        }
+        const { attemptDoc, progress } = await finalizePendingAttemptAtomically(
+          req.user,
+          existingByKey
+        );
+        return res.status(200).json({
+          success: true,
+          replayed: true,
+          data: formatSubmissionPayload(attemptDoc, progress),
+        });
+      }
+    }
+
+    // 2. Recover any interrupted pending attempt for this (userId, courseId, lessonId) before archive rejection
+    const orphanedPending = await PuzzleAttempt.findOne({
+      userId,
+      courseId,
+      lessonId: parsedLessonId,
+      status: 'pending',
+    }).sort({ createdAt: 1 });
+
+    const hierarchyActive = await isParentHierarchyActive(courseId, parsedLessonId);
+
+    if (orphanedPending) {
+      const { attemptDoc, progress } = await finalizePendingAttemptAtomically(
+        req.user,
+        orphanedPending
+      );
+      if (!hierarchyActive) {
+        return res.status(200).json({
+          success: true,
+          recovered: true,
+          data: formatSubmissionPayload(attemptDoc, progress),
+        });
+      }
+    }
+
+    if (!hierarchyActive) {
       return res.status(404).json({
         success: false,
         message: 'No active puzzles found for this lesson',
@@ -289,55 +350,65 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     }
 
     const graded = gradePuzzleBatch(puzzles, answers);
-    const nextLessonId = graded.passed
-      ? await resolveNextActiveLessonId(courseId, activeLesson)
-      : activeLesson.lessonId;
-
-    const { progress, xpAwarded } = await awardBatchProgressAtomically({
-      user: req.user,
-      courseId,
-      lessonId: parsedLessonId,
-      solvedRewards: graded.solvedRewards,
-      lessonCompleted: graded.passed,
-      nextLessonId,
-    });
+    const baseProgress = await getOrCreateProgress(req.user, courseId);
 
     const priorCount = await PuzzleAttempt.countDocuments({
       userId,
       courseId,
       lessonId: parsedLessonId,
     });
-    const attemptNumber = priorCount + 1;
+    const attemptCounterKey = `attempt:${userId}:${courseId}:${parsedLessonId}`;
+    const attemptNumber = await allocateNextId(attemptCounterKey, priorCount);
 
-    const attemptDoc = await PuzzleAttempt.create({
-      userId,
-      userEmail,
-      courseId,
-      lessonId: parsedLessonId,
-      attempt: attemptNumber,
-      score: graded.score,
-      total: graded.total,
-      passed: graded.passed,
-      xpAwarded,
-      missedTopics: graded.missedTopics,
-      results: graded.results,
-    });
-
-    return res.status(201).json({
-      success: true,
-      data: {
-        attemptId: attemptDoc._id,
+    let pendingAttempt;
+    try {
+      pendingAttempt = await PuzzleAttempt.create({
+        userId,
+        userEmail,
+        courseId,
+        lessonId: parsedLessonId,
         attempt: attemptNumber,
         score: graded.score,
         total: graded.total,
         passed: graded.passed,
-        xpAwarded,
+        xpAwarded: 0,
+        status: 'pending',
+        ...(submissionKey ? { submissionKey } : {}),
+        pendingGrant: {
+          solvedRewards: graded.solvedRewards,
+          preSolvedPuzzles: Array.isArray(baseProgress.solvedPuzzles)
+            ? [...baseProgress.solvedPuzzles]
+            : [],
+          preLessonCompleted: Array.isArray(baseProgress.completedLessons)
+            ? baseProgress.completedLessons.includes(parsedLessonId)
+            : false,
+        },
         missedTopics: graded.missedTopics,
         results: graded.results,
-        streakDays: progress.streakDays,
-        totalXp: progress.totalXp,
-        completedLessons: progress.completedLessons,
-      },
+      });
+    } catch (err) {
+      if (err && err.code === 11000 && submissionKey) {
+        const winner = await PuzzleAttempt.findOne({ userId, submissionKey });
+        if (winner) {
+          const { attemptDoc, progress } = await finalizePendingAttemptAtomically(req.user, winner);
+          return res.status(200).json({
+            success: true,
+            replayed: true,
+            data: formatSubmissionPayload(attemptDoc, progress),
+          });
+        }
+      }
+      throw err;
+    }
+
+    const { attemptDoc, progress } = await finalizePendingAttemptAtomically(
+      req.user,
+      pendingAttempt
+    );
+
+    return res.status(201).json({
+      success: true,
+      data: formatSubmissionPayload(attemptDoc, progress),
     });
   } catch (error) {
     return next(error);

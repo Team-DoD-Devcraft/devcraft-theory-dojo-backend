@@ -12,6 +12,23 @@ const QuestionReviewSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const SolvedRewardSnapshotSchema = new mongoose.Schema(
+  {
+    puzzleId: { type: Number, required: true },
+    xpReward: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const PendingGrantSchema = new mongoose.Schema(
+  {
+    solvedRewards: [SolvedRewardSnapshotSchema],
+    preSolvedPuzzles: [{ type: Number }],
+    preLessonCompleted: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 const PuzzleAttemptSchema = new mongoose.Schema(
   {
     userId: {
@@ -55,6 +72,19 @@ const PuzzleAttemptSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    status: {
+      type: String,
+      enum: ['pending', 'completed'],
+      default: 'completed',
+    },
+    submissionKey: {
+      type: String,
+      trim: true,
+    },
+    pendingGrant: {
+      type: PendingGrantSchema,
+      default: undefined,
+    },
     missedTopics: [{ type: String }],
     results: [QuestionReviewSchema],
   },
@@ -65,5 +95,13 @@ const PuzzleAttemptSchema = new mongoose.Schema(
 
 PuzzleAttemptSchema.index({ userId: 1, createdAt: -1 });
 PuzzleAttemptSchema.index({ userId: 1, courseId: 1, lessonId: 1, createdAt: -1 });
+PuzzleAttemptSchema.index({ userId: 1, courseId: 1, lessonId: 1, attempt: 1 }, { unique: true });
+PuzzleAttemptSchema.index(
+  { userId: 1, submissionKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { submissionKey: { $type: 'string' } },
+  }
+);
 
 module.exports = mongoose.model('PuzzleAttempt', PuzzleAttemptSchema);

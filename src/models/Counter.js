@@ -100,13 +100,21 @@ async function allocateNextId(key, minFloor = 0) {
   }
 }
 
+const ARCHIVE_SCHEMA_FENCE_KEY = 'schema:archive_active';
+
 async function syncCounterFloor(key, value) {
   await upsertFloorWithRetry(key, value);
 }
 
+async function markArchiveFeatureActive() {
+  await upsertFloorWithRetry(ARCHIVE_SCHEMA_FENCE_KEY, 1);
+}
+
 module.exports = {
   MAX_SAFE_COUNTER_ID,
+  ARCHIVE_SCHEMA_FENCE_KEY,
   Counter,
   allocateNextId,
   syncCounterFloor,
+  markArchiveFeatureActive,
 };
