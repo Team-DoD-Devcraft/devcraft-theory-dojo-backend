@@ -17,13 +17,18 @@ Outside `development` and `test`, `src/config/env.js` fails closed at startup un
 
 Soft-archiving is enforced by the v1.1+ API reader queries (`{ isArchived: { $ne: true } }`), not by destructive deletion in MongoDB. Follow this two-step deployment discipline whenever sharing a MongoDB datastore across instances:
 
-1. **Rolling Upgrade (Drain Pre-v1.1 Readers First):**
+1. **Preflight Before Cutover:**
+   - Run `npm run check:rollback` against the target datastore to confirm counter allocation headroom (`effectiveLessonFloor` / `effectivePuzzleFloor` below `MAX_SAFE_COUNTER_ID`) and verify no legacy lesson IDs sit near the upper bound.
+2. **Rolling Upgrade (Drain Pre-v1.1 Readers First):**
    - Deploy v1.1+ instances with `ENABLE_CONTENT_ARCHIVING=false` so all active readers filter archived items while `PATCH .../:id/archive` returns `503`.
    - Confirm 100% of pre-v1.1 (`< v1.1`) instances are drained from load balancers.
    - Set `ENABLE_CONTENT_ARCHIVING=true` to enable archive/restore mutations.
-2. **Rollback Fence (`npm run check:rollback`):**
-   - The first committed archive write sets a permanent datastore fence (`counters._id = "schema:archive_active"`).
-   - Before routing traffic to any rollback image, run `npm run check:rollback` against `MONGO_URI`. If it exits non-zero, **do not** roll back to a pre-v1.1 archive-unaware image against that datastore; roll back only to an archive-aware `>= v1.1` build or restore an isolated pre-archive database snapshot.
+3. **Fail-Closed Rollback Gate (`npm run check:rollback`):**
+   - Archive handlers set `counters._id = "schema:archive_active"` **before** saving the content flag so the datastore fails closed even if an archive save fails mid-flight (meaning `check:rollback` will block rollback whenever the fence is set, even if archived counts are zero).
+   - **Before** running `npm run check:rollback` ahead of any rollback:
+     1. Set `ENABLE_CONTENT_ARCHIVING=false` across all running v1.1+ writers and drain in-flight archive/restore requests.
+     2. Keep archive mutations disabled throughout the rollback window.
+     3. Run `npm run check:rollback` against `MONGO_URI`. If it exits non-zero, **do not** route traffic back to pre-v1.1 archive-unaware images against that datastore; roll back only to an archive-aware `>= v1.1` build or restore an isolated pre-archive database snapshot.
 
 ---
 
@@ -32,10 +37,11 @@ Soft-archiving is enforced by the v1.1+ API reader queries (`{ isArchived: { $ne
 - Runtime endpoints match learner `Progress` and `PuzzleAttempt` records **strictly by immutable `req.user.userId` (`decoded.sub`)**.
 - Theory Dojo **never** automatically associates historical records using unverified email equality, because pre-cutover local `/api/auth/session` tokens accepted arbitrary self-asserted email strings without verifying mailbox ownership.
 - When cutting over from verified legacy user identifiers to `devcraft-auth-backend` canonical `sub` UUIDs:
-  1. Export an Auth-verified JSON mapping file (`[{ "legacyUserId": "...", "canonicalSub": "...", "verifiedEmail": "..." }]`).
-  2. Run a dry-run audit first:
+  1. Quiesce live writes (or run during maintenance window) to avoid concurrent submission/merge races.
+  2. Export an Auth-verified JSON mapping file (`[{ "legacyUserId": "...", "canonicalSub": "...", "verifiedEmail": "..." }]`).
+  3. Run a dry-run audit first (validates no `submissionKey` collisions exist):
      `npm run migrate:subjects -- ./verified-mappings.json`
-  3. Apply reconciliation once verified:
+  4. Apply reconciliation once verified:
      `npm run migrate:subjects -- ./verified-mappings.json --apply`
 
 ---

@@ -100,16 +100,21 @@ describeIfMongo('PR 10 Real Isolated MongoDB Integration Suite', () => {
   });
 
   afterAll(async () => {
-    if (mongoose.connection.readyState === 1) {
-      await Promise.all([
-        Course.deleteMany({ courseId: COURSE_ID }),
-        Lesson.deleteMany({ courseId: COURSE_ID }),
-        Puzzle.deleteMany({ courseId: COURSE_ID }),
-        Progress.deleteMany({ courseId: COURSE_ID }),
-        PuzzleAttempt.deleteMany({ courseId: COURSE_ID }),
-        Counter.deleteMany({ _id: { $regex: `^attempt:${RUN_PREFIX}` } }),
-      ]);
-      await mongoose.disconnect();
+    try {
+      if (mongoose.connection.readyState === 1) {
+        await Promise.all([
+          Course.deleteMany({ courseId: COURSE_ID }),
+          Lesson.deleteMany({ courseId: COURSE_ID }),
+          Puzzle.deleteMany({ courseId: COURSE_ID }),
+          Progress.deleteMany({ courseId: COURSE_ID }),
+          PuzzleAttempt.deleteMany({ courseId: COURSE_ID }),
+          Counter.deleteMany({ _id: { $regex: `^attempt:${RUN_PREFIX}` } }),
+        ]);
+      }
+    } finally {
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect();
+      }
     }
   });
 

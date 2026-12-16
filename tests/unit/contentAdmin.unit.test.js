@@ -43,7 +43,15 @@ function matchesFilter(doc, filter = {}) {
     }
 
     const val = getByPath(doc, key);
-    if (condition && typeof condition === 'object' && !Array.isArray(condition)) {
+    if (Array.isArray(condition)) {
+      if (
+        !Array.isArray(val) ||
+        val.length !== condition.length ||
+        condition.some((elem, idx) => val[idx] !== elem)
+      ) {
+        return false;
+      }
+    } else if (condition && typeof condition === 'object') {
       if ('$ne' in condition) {
         if (Array.isArray(val) ? val.includes(condition.$ne) : val === condition.$ne) return false;
       }
@@ -628,13 +636,19 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
     expect(createdByWriter.body.data.video.checkpoints[0].answers).toBeUndefined();
     expect(createdByWriter.body.data.video.checkpoints[0].explanation).toBeUndefined();
 
-    // Write-only operator updating or archiving the lesson STILL cannot leak stored answers
+    // Write-only operator updating title OR partial video.url preserves existing checkpoints & markers and still redacts answers
     const updatedByWriter = await request(app)
       .put(`/api/lessons/${lessonId}`)
       .set('Authorization', `Bearer ${writeOnlyOperator}`)
-      .send({ title: 'Type Annotations v2' })
+      .send({
+        title: 'Type Annotations v2',
+        video: { url: 'https://youtu.be/dQw4w9WgXcQ' },
+      })
       .expect(200);
+    expect(updatedByWriter.body.data.video.url).toBe('https://youtu.be/dQw4w9WgXcQ');
+    expect(updatedByWriter.body.data.video.checkpoints).toHaveLength(1);
     expect(updatedByWriter.body.data.video.checkpoints[0].answers).toBeUndefined();
+    expect(updatedByWriter.body.data.video.markers).toHaveLength(1);
 
     const archivedByWriter = await request(app)
       .patch(`/api/lessons/${lessonId}/archive`)
@@ -956,6 +970,16 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
         solvedPuzzles: [101],
         totalXp: 75,
         streakDays: 4,
+        lastActiveDate: '2026-12-15',
+        weeklyActivity: [
+          { day: 'M', active: true },
+          { day: 'T', active: true },
+          { day: 'W', active: false },
+          { day: 'T', active: false },
+          { day: 'F', active: false },
+          { day: 'S', active: false },
+          { day: 'S', active: false },
+        ],
       }),
       attachSave({
         _id: 'prog-canonical',
@@ -966,6 +990,16 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
         solvedPuzzles: [101, 201],
         totalXp: 155,
         streakDays: 2,
+        lastActiveDate: '2026-12-10',
+        weeklyActivity: [
+          { day: 'M', active: false },
+          { day: 'T', active: false },
+          { day: 'W', active: true },
+          { day: 'T', active: false },
+          { day: 'F', active: false },
+          { day: 'S', active: false },
+          { day: 'S', active: false },
+        ],
       })
     );
     store.attempts.push({
@@ -974,6 +1008,7 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
       courseId: 'react-fundamentals',
       lessonId: 1,
       attempt: 1,
+      submissionKey: 'shared-key',
     });
     store.attempts.push({
       _id: 'att-legacy-1',
@@ -981,7 +1016,20 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
       courseId: 'react-fundamentals',
       lessonId: 1,
       attempt: 1,
+      submissionKey: 'shared-key',
     });
+
+    // Preflight refuses migration BEFORE mutating Progress when a submissionKey would collide
+    await expect(
+      reconcileLearnerSubjectMapping({
+        legacyUserId: 'legacy-dev-id',
+        canonicalSub: 'auth0-uuid-alice',
+        dryRun: false,
+      })
+    ).rejects.toThrow(/Submission key conflict/);
+
+    // Clear collision to test full merge + activity preservation
+    delete store.attempts[1].submissionKey;
 
     const dry = await reconcileLearnerSubjectMapping({
       legacyUserId: 'legacy-dev-id',
@@ -1002,6 +1050,8 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
     const canonicalProg = store.progresses.find((p) => p.userId === 'auth0-uuid-alice');
     expect(canonicalProg.totalXp).toBe(155); // Deduplicated: lessons (1,2)=100 + puzzles (101=25, 201=30)=55 -> 155!
     expect(canonicalProg.streakDays).toBe(4);
+    expect(canonicalProg.lastActiveDate).toBe('2026-12-15');
+    expect(canonicalProg.weeklyActivity.filter((d) => d.active)).toHaveLength(3);
     expect(store.progresses.find((p) => p.userId === 'legacy-dev-id')).toBeUndefined();
     expect(store.attempts.find((a) => a._id === 'att-legacy-1').attempt).toBe(2);
   });

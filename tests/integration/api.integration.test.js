@@ -35,29 +35,32 @@ beforeAll(async () => {
   if (testMongoUri) {
     try {
       await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
-      dbReady = mongoose.connection.readyState === 1;
-      if (dbReady) {
-        await upsertStarterCurriculum();
-      }
     } catch (err) {
       if (/Refusing to run automated tests/i.test(err?.message || '')) {
         throw err;
       }
-      dbReady = false;
       if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect().catch(() => {});
       }
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      await upsertStarterCurriculum();
+      dbReady = true;
     }
   }
 }, 20000);
 
 afterAll(async () => {
-  if (dbReady) {
-    await Progress.deleteMany({ userEmail: TEST_USER_EMAIL });
-    await PuzzleAttempt.deleteMany({ userEmail: TEST_USER_EMAIL });
-  }
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
+  try {
+    if (dbReady) {
+      await Progress.deleteMany({ userEmail: TEST_USER_EMAIL });
+      await PuzzleAttempt.deleteMany({ userEmail: TEST_USER_EMAIL });
+    }
+  } finally {
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
   }
 }, 15000);
 

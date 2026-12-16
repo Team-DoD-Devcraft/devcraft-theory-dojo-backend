@@ -59,6 +59,86 @@ async function computeDeduplicatedCourseXp(courseId, completedLessons, solvedPuz
   return xp;
 }
 
+function mergeWeeklyActivity(targetWeek = [], legacyWeek = []) {
+  const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  return days.map((day, idx) => ({
+    day: targetWeek[idx]?.day || legacyWeek[idx]?.day || day,
+    active: Boolean(targetWeek[idx]?.active || legacyWeek[idx]?.active),
+  }));
+}
+
+function mergeLastActiveDate(dateA = '', dateB = '') {
+  const a = typeof dateA === 'string' ? dateA.trim() : '';
+  const b = typeof dateB === 'string' ? dateB.trim() : '';
+  if (!a) return b;
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
+async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
+  const courseId = legacyDoc.courseId;
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const targetDoc = await Progress.findOne({ userId: cleanSub, courseId });
+
+    if (!targetDoc) {
+      await Progress.updateOne(
+        { _id: legacyDoc._id, userId: legacyDoc.userId },
+        {
+          $set: {
+            userId: cleanSub,
+            ...(cleanEmail ? { userEmail: cleanEmail } : {}),
+          },
+        }
+      );
+      await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
+      return 'rebound';
+    }
+
+    const mergedCompleted = Array.from(
+      new Set([...(targetDoc.completedLessons || []), ...(legacyDoc.completedLessons || [])])
+    );
+    const mergedSolved = Array.from(
+      new Set([...(targetDoc.solvedPuzzles || []), ...(legacyDoc.solvedPuzzles || [])])
+    );
+    const recomputedXp = await computeDeduplicatedCourseXp(courseId, mergedCompleted, mergedSolved);
+    const safeTotalXp = Math.max(recomputedXp, targetDoc.totalXp || 0, legacyDoc.totalXp || 0);
+    const mergedWeek = mergeWeeklyActivity(targetDoc.weeklyActivity, legacyDoc.weeklyActivity);
+    const mergedLastDate = mergeLastActiveDate(targetDoc.lastActiveDate, legacyDoc.lastActiveDate);
+
+    // Compare-and-swap against snapshot arrays + totalXp so concurrent live submissions cannot be overwritten
+    const casRes = await Progress.updateOne(
+      {
+        _id: targetDoc._id,
+        completedLessons: targetDoc.completedLessons || [],
+        solvedPuzzles: targetDoc.solvedPuzzles || [],
+        totalXp: targetDoc.totalXp || 0,
+      },
+      {
+        $set: {
+          completedLessons: mergedCompleted,
+          solvedPuzzles: mergedSolved,
+          totalXp: safeTotalXp,
+          streakDays: Math.max(targetDoc.streakDays || 0, legacyDoc.streakDays || 0),
+          weeklyActivity: mergedWeek,
+          lastActiveDate: mergedLastDate,
+          ...(cleanEmail ? { userEmail: cleanEmail } : {}),
+        },
+      }
+    );
+
+    if (casRes?.modifiedCount === 1) {
+      await Progress.deleteOne({ _id: legacyDoc._id });
+      await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
+      return 'merged';
+    }
+  }
+
+  throw new Error(
+    `Concurrent Progress updates detected for userId="${cleanSub}", courseId="${courseId}". Quiesce learner writes and retry.`
+  );
+}
+
 async function reconcileLearnerSubjectMapping({
   legacyUserId,
   canonicalSub,
@@ -78,6 +158,22 @@ async function reconcileLearnerSubjectMapping({
     PuzzleAttempt.find({ userId: cleanLegacy }).sort({ createdAt: 1, attempt: 1 }),
   ]);
 
+  // Preflight check: fail BEFORE any writes if transferring submissionKeys would collide on (userId, submissionKey)
+  const legacyKeys = legacyAttempts
+    .map((a) => a.submissionKey)
+    .filter((k) => typeof k === 'string' && k.length > 0);
+  if (legacyKeys.length > 0) {
+    const conflictingAttempt = await PuzzleAttempt.findOne({
+      userId: cleanSub,
+      submissionKey: { $in: legacyKeys },
+    });
+    if (conflictingAttempt) {
+      throw new Error(
+        `Submission key conflict detected before migration for canonicalSub="${cleanSub}" (key="${conflictingAttempt.submissionKey}"). Resolve key collision explicitly before migrating.`
+      );
+    }
+  }
+
   const summary = {
     legacyUserId: cleanLegacy,
     canonicalSub: cleanSub,
@@ -94,54 +190,14 @@ async function reconcileLearnerSubjectMapping({
   }
 
   for (const legacyDoc of legacyProgressDocs) {
-    const courseId = legacyDoc.courseId;
-    const targetDoc = await Progress.findOne({ userId: cleanSub, courseId });
-
-    if (!targetDoc) {
-      await Progress.updateOne(
-        { _id: legacyDoc._id },
-        {
-          $set: {
-            userId: cleanSub,
-            ...(cleanEmail ? { userEmail: cleanEmail } : {}),
-          },
-        }
-      );
-      await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
-      summary.progressRebound += 1;
-    } else {
-      const mergedCompleted = Array.from(
-        new Set([...(targetDoc.completedLessons || []), ...(legacyDoc.completedLessons || [])])
-      );
-      const mergedSolved = Array.from(
-        new Set([...(targetDoc.solvedPuzzles || []), ...(legacyDoc.solvedPuzzles || [])])
-      );
-      const recomputedXp = await computeDeduplicatedCourseXp(
-        courseId,
-        mergedCompleted,
-        mergedSolved
-      );
-      const safeTotalXp = Math.max(recomputedXp, targetDoc.totalXp || 0, legacyDoc.totalXp || 0);
-
-      await Progress.updateOne(
-        { _id: targetDoc._id },
-        {
-          $set: {
-            completedLessons: mergedCompleted,
-            solvedPuzzles: mergedSolved,
-            totalXp: safeTotalXp,
-            streakDays: Math.max(targetDoc.streakDays || 0, legacyDoc.streakDays || 0),
-            ...(cleanEmail ? { userEmail: cleanEmail } : {}),
-          },
-        }
-      );
-      await Progress.deleteOne({ _id: legacyDoc._id });
-      await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
+    const outcome = await mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail);
+    if (outcome === 'merged') {
       summary.progressMerged += 1;
+    } else {
+      summary.progressRebound += 1;
     }
   }
 
-  // Group legacy attempts by (courseId, lessonId) so attempt numbers stay unique if canonicalSub already has attempts
   const byCourseLesson = new Map();
   for (const att of legacyAttempts) {
     const key = `${att.courseId}::${att.lessonId}`;
