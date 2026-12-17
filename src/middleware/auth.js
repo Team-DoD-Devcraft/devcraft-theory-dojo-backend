@@ -1,5 +1,5 @@
 const { getEnvConfig } = require('../config/env');
-const { verifyToken } = require('../utils/jwt');
+const { JwksUnavailableError, verifyToken } = require('../utils/jwt');
 
 async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
@@ -11,7 +11,18 @@ async function requireAuth(req, res, next) {
   }
 
   const token = authHeader.slice(7).trim();
-  const decoded = await verifyToken(token);
+  let decoded;
+  try {
+    decoded = await verifyToken(token);
+  } catch (err) {
+    if (err instanceof JwksUnavailableError) {
+      return res.status(503).json({
+        success: false,
+        message: 'Authentication service is temporarily unavailable.',
+      });
+    }
+    throw err;
+  }
   if (!decoded || !decoded.email) {
     return res.status(401).json({
       success: false,

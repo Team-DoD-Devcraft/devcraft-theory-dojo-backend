@@ -36,10 +36,10 @@ app.use(
       if (!isProduction && origin.startsWith('http://localhost:')) {
         return cb(null, true);
       }
-      return cb(new Error('Not allowed by CORS'));
+      return cb(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key'],
   })
 );
 

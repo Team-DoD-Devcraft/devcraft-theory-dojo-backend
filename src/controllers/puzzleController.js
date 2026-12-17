@@ -94,7 +94,7 @@ exports.getPuzzles = async (req, res, next) => {
 };
 
 // @desc    Get puzzles for Admin Studio (includes answers, explanation, and archive state)
-// @route   GET /api/puzzles/admin?courseId=...&lessonId=...&includeArchived=true&page=1&limit=50
+// @route   GET /api/puzzles/admin?courseId=...&lessonId=...&includeArchived=false&page=1&limit=50
 exports.getAdminPuzzles = async (req, res, next) => {
   try {
     const { courseId, lessonId, includeArchived } = req.query;
@@ -156,14 +156,24 @@ exports.getAdminPuzzleById = async (req, res, next) => {
 // @route   POST /api/puzzles
 exports.createPuzzle = async (req, res, next) => {
   try {
-    const parentLessonExists = await Lesson.exists({
-      lessonId: req.body.lessonId,
-      courseId: req.body.courseId,
-    });
-    if (!parentLessonExists) {
+    const [parentCourse, parentLesson] = await Promise.all([
+      Course.findOne({ courseId: req.body.courseId }).select('courseId isArchived'),
+      Lesson.findOne({
+        lessonId: req.body.lessonId,
+        courseId: req.body.courseId,
+      }).select('lessonId isArchived'),
+    ]);
+    if (!parentCourse || !parentLesson) {
       return res.status(404).json({
         success: false,
         message: 'Parent lesson not found in specified course',
+      });
+    }
+    if (parentCourse.isArchived || parentLesson.isArchived) {
+      return res.status(409).json({
+        success: false,
+        message:
+          'Cannot create a puzzle under an archived course or lesson. Restore the parent content first.',
       });
     }
 

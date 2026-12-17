@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { validateEnv } = require('../../src/config/env');
 const {
+  JwksUnavailableError,
   signDevToken,
   verifyToken,
   verifyTokenWithPublicKey,
@@ -223,5 +224,27 @@ describe('JWT Asymmetric Verification & Env Validation (Unit)', () => {
     expect(plain.resources[0]._id).toBeUndefined();
     expect(plain.video.markers[0]._id).toBeUndefined();
     expect(plain.video.checkpoints[0]._id).toBeUndefined();
+  });
+
+  it('should throw JwksUnavailableError and return 503 when JWKS endpoint fails', async () => {
+    const token = signDevToken({
+      sub: 'user-jwks-outage',
+      email: 'jwks@devcraft.io',
+      role: 'learner',
+      permissions: [],
+    });
+
+    process.env.JWKS_URI = 'https://auth.devcraft.example.com/.well-known/jwks.json';
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503 });
+
+    await expect(verifyToken(token)).rejects.toBeInstanceOf(JwksUnavailableError);
+
+    const req = { headers: { authorization: `Bearer ${token}` } };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const next = jest.fn();
+
+    await requireAuth(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(next).not.toHaveBeenCalled();
   });
 });

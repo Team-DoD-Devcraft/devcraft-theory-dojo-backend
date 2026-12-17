@@ -145,7 +145,7 @@ paths:
       parameters:
         - name: includeArchived
           in: query
-          schema: { type: string, enum: ['true', 'false'], default: 'true' }
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
         - name: page
           in: query
           schema: { type: integer, default: 1 }
@@ -258,7 +258,7 @@ paths:
           schema: { type: string, enum: [Beginner, Intermediate, Advanced] }
         - name: includeArchived
           in: query
-          schema: { type: string, enum: ['true', 'false'], default: 'true' }
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
         - name: page
           in: query
           schema: { type: integer, default: 1 }
@@ -412,7 +412,7 @@ paths:
           schema: { type: integer }
         - name: includeArchived
           in: query
-          schema: { type: string, enum: ['true', 'false'], default: 'true' }
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
         - name: page
           in: query
           schema: { type: integer, default: 1 }

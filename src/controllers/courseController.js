@@ -70,7 +70,7 @@ exports.getAllCourses = async (req, res, next) => {
 };
 
 // @desc    Get all courses for Admin Studio (including archived when requested)
-// @route   GET /api/admin/courses?includeArchived=true&page=1&limit=50
+// @route   GET /api/admin/courses?includeArchived=false&page=1&limit=50
 exports.getAdminCourses = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query);

@@ -1055,4 +1055,179 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
     expect(store.progresses.find((p) => p.userId === 'legacy-dev-id')).toBeUndefined();
     expect(store.attempts.find((a) => a._id === 'att-legacy-1').attempt).toBe(2);
   });
+
+  it('should allow X-Idempotency-Key in CORS preflight and deny disallowed origins without 500', async () => {
+    const allowedPreflight = await request(app)
+      .options('/api/puzzles/submit')
+      .set('Origin', 'http://localhost:5173')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'Content-Type, Authorization, X-Idempotency-Key');
+
+    expect([200, 204]).toContain(allowedPreflight.statusCode);
+    expect(allowedPreflight.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(
+      String(allowedPreflight.headers['access-control-allow-headers'] || '').toLowerCase()
+    ).toContain('x-idempotency-key');
+
+    const disallowed = await request(app)
+      .get('/api/courses')
+      .set('Origin', 'https://untrusted.example.com');
+
+    expect(disallowed.statusCode).not.toBe(500);
+    expect(disallowed.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('should default Admin list endpoints to includeArchived=false and reject creating active children under archived parents', async () => {
+    const fullAdmin = mintToken({
+      sub: 'admin-archive-rules',
+      email: 'admin-rules@devcraft.io',
+      role: 'admin',
+      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
+    });
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'active-course', title: 'Active Course' })
+      .expect(201);
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'archived-course', title: 'Archived Course' })
+      .expect(201);
+
+    const activeLessonRes = await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'active-course', title: 'Active Lesson', minutes: 5, order: 1 })
+      .expect(201);
+
+    const archivedLessonRes = await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'active-course', title: 'Lesson To Archive', minutes: 5, order: 2 })
+      .expect(201);
+
+    await request(app)
+      .patch(`/api/lessons/${archivedLessonRes.body.data.lessonId}/archive`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+
+    await request(app)
+      .patch('/api/courses/archived-course/archive')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+
+    // Admin list defaults exclude archived records unless ?includeArchived=true
+    const defaultCourses = await request(app)
+      .get('/api/admin/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    expect(defaultCourses.body.data.map((c) => c.courseId)).toEqual(['active-course']);
+
+    const withArchivedCourses = await request(app)
+      .get('/api/admin/courses?includeArchived=true')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    expect(withArchivedCourses.body.data).toHaveLength(2);
+
+    const defaultLessons = await request(app)
+      .get('/api/lessons/admin?courseId=active-course')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    expect(defaultLessons.body.data.map((l) => l.lessonId)).toEqual([
+      activeLessonRes.body.data.lessonId,
+    ]);
+
+    // Reject creating lessons under an archived course
+    await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'archived-course', title: 'Blocked Child', minutes: 5, order: 1 })
+      .expect(409);
+
+    // Reject creating puzzles under an archived lesson
+    await request(app)
+      .post('/api/puzzles')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        courseId: 'active-course',
+        lessonId: archivedLessonRes.body.data.lessonId,
+        topic: 'State',
+        prompt: 'Fix',
+        instruction: 'Fill blank',
+        code: 'const a = __BLANK__;',
+        answers: ['2'],
+      })
+      .expect(409);
+
+    // Reject creating puzzles under an active lesson whose parent course was archived
+    const archivedCourseLesson = attachSave({
+      _id: 'l-under-arch-course',
+      lessonId: 888,
+      courseId: 'archived-course',
+      title: 'Hidden Child Lesson',
+      minutes: 5,
+      order: 1,
+      isArchived: false,
+    });
+    store.lessons.push(archivedCourseLesson);
+    await request(app)
+      .post('/api/puzzles')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        courseId: 'archived-course',
+        lessonId: 888,
+        topic: 'State',
+        prompt: 'Fix',
+        instruction: 'Fill blank',
+        code: 'const a = __BLANK__;',
+        answers: ['2'],
+      })
+      .expect(409);
+  });
+
+  it('should detect concurrent streak/activity updates via CAS during subject migration', async () => {
+    store.progresses.push(
+      attachSave({
+        _id: 'prog-leg-cas',
+        userId: 'legacy-cas',
+        courseId: 'react-fundamentals',
+        completedLessons: [1],
+        solvedPuzzles: [],
+        totalXp: 50,
+        streakDays: 1,
+        lastActiveDate: '2026-12-10',
+      }),
+      attachSave({
+        _id: 'prog-canon-cas',
+        userId: 'sub-cas',
+        courseId: 'react-fundamentals',
+        completedLessons: [1],
+        solvedPuzzles: [],
+        totalXp: 50,
+        streakDays: 2,
+        lastActiveDate: '2026-12-11',
+      })
+    );
+
+    const baseUpdateImpl = Progress.updateOne.getMockImplementation();
+    Progress.updateOne.mockImplementation(async (filter, update) => {
+      // Simulate a concurrent live update modifying streakDays between read and CAS write
+      const doc = store.progresses.find((p) => p._id === 'prog-canon-cas');
+      if (doc && doc.streakDays === 2) {
+        doc.streakDays = 99;
+      }
+      return baseUpdateImpl(filter, update);
+    });
+
+    const applied = await reconcileLearnerSubjectMapping({
+      legacyUserId: 'legacy-cas',
+      canonicalSub: 'sub-cas',
+      dryRun: false,
+    });
+    expect(applied.progressMerged).toBe(1);
+    expect(store.progresses.find((p) => p.userId === 'sub-cas').streakDays).toBe(99);
+  });
 });

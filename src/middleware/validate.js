@@ -179,7 +179,7 @@ const paginationFields = {
 const includeArchivedField = z
   .enum(['true', 'false'])
   .optional()
-  .default('true')
+  .default('false')
   .transform((val) => val === 'true');
 
 const videoUrlSchema = buildUrlSchema({ kind: 'Video', requireApprovedVideoHost: true });

@@ -82,17 +82,24 @@ async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
     const targetDoc = await Progress.findOne({ userId: cleanSub, courseId });
 
     if (!targetDoc) {
-      await Progress.updateOne(
-        { _id: legacyDoc._id, userId: legacyDoc.userId },
-        {
-          $set: {
-            userId: cleanSub,
-            ...(cleanEmail ? { userEmail: cleanEmail } : {}),
-          },
+      try {
+        await Progress.updateOne(
+          { _id: legacyDoc._id, userId: legacyDoc.userId },
+          {
+            $set: {
+              userId: cleanSub,
+              ...(cleanEmail ? { userEmail: cleanEmail } : {}),
+            },
+          }
+        );
+        await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
+        return 'rebound';
+      } catch (err) {
+        if (err && err.code === 11000) {
+          continue;
         }
-      );
-      await reconcileCurrentLessonByCurriculumOrder(cleanSub, courseId);
-      return 'rebound';
+        throw err;
+      }
     }
 
     const mergedCompleted = Array.from(
@@ -106,26 +113,34 @@ async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
     const mergedWeek = mergeWeeklyActivity(targetDoc.weeklyActivity, legacyDoc.weeklyActivity);
     const mergedLastDate = mergeLastActiveDate(targetDoc.lastActiveDate, legacyDoc.lastActiveDate);
 
-    // Compare-and-swap against snapshot arrays + totalXp so concurrent live submissions cannot be overwritten
-    const casRes = await Progress.updateOne(
-      {
-        _id: targetDoc._id,
-        completedLessons: targetDoc.completedLessons || [],
-        solvedPuzzles: targetDoc.solvedPuzzles || [],
-        totalXp: targetDoc.totalXp || 0,
-      },
-      {
-        $set: {
-          completedLessons: mergedCompleted,
-          solvedPuzzles: mergedSolved,
-          totalXp: safeTotalXp,
-          streakDays: Math.max(targetDoc.streakDays || 0, legacyDoc.streakDays || 0),
-          weeklyActivity: mergedWeek,
-          lastActiveDate: mergedLastDate,
-          ...(cleanEmail ? { userEmail: cleanEmail } : {}),
-        },
+    const casFilter = {
+      _id: targetDoc._id,
+      completedLessons: targetDoc.completedLessons || [],
+      solvedPuzzles: targetDoc.solvedPuzzles || [],
+      totalXp: targetDoc.totalXp || 0,
+      streakDays: targetDoc.streakDays ?? 0,
+      lastActiveDate: targetDoc.lastActiveDate ?? '',
+      ...(typeof targetDoc.__v === 'number' ? { __v: targetDoc.__v } : {}),
+    };
+    if (Array.isArray(targetDoc.weeklyActivity) && targetDoc.weeklyActivity.length === 7) {
+      for (let i = 0; i < 7; i += 1) {
+        casFilter[`weeklyActivity.${i}.active`] = Boolean(targetDoc.weeklyActivity[i]?.active);
       }
-    );
+    }
+
+    // Compare-and-swap against full progress snapshot (including streak & weekly activity) so concurrent writes are never overwritten
+    const casRes = await Progress.updateOne(casFilter, {
+      $set: {
+        completedLessons: mergedCompleted,
+        solvedPuzzles: mergedSolved,
+        totalXp: safeTotalXp,
+        streakDays: Math.max(targetDoc.streakDays || 0, legacyDoc.streakDays || 0),
+        weeklyActivity: mergedWeek,
+        lastActiveDate: mergedLastDate,
+        ...(cleanEmail ? { userEmail: cleanEmail } : {}),
+      },
+      ...(typeof targetDoc.__v === 'number' ? { $inc: { __v: 1 } } : {}),
+    });
 
     if (casRes?.modifiedCount === 1) {
       await Progress.deleteOne({ _id: legacyDoc._id });

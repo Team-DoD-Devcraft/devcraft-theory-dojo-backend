@@ -1,6 +1,13 @@
 const crypto = require('crypto');
 const { getEnvConfig } = require('../config/env');
 
+class JwksUnavailableError extends Error {
+  constructor(message = 'Authentication provider JWKS endpoint unavailable') {
+    super(message);
+    this.name = 'JwksUnavailableError';
+  }
+}
+
 const SUPPORTED_ALGORITHMS = {
   RS256: { digest: 'RSA-SHA256', dsaEncoding: undefined },
   ES256: { digest: 'SHA256', dsaEncoding: 'ieee-p1363' },
@@ -57,15 +64,27 @@ function clearJwksCache() {
 }
 
 async function fetchJwksKeys(jwksUri) {
-  const response = await fetch(jwksUri, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(5000),
-  });
+  let response;
+  try {
+    response = await fetch(jwksUri, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (err) {
+    throw new JwksUnavailableError(
+      `Failed to reach JWKS endpoint: ${err?.message || 'network error'}`
+    );
+  }
   if (!response.ok) {
-    throw new Error(`Failed to fetch JWKS (${response.status})`);
+    throw new JwksUnavailableError(`Failed to fetch JWKS (${response.status})`);
   }
 
-  const body = await response.json();
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new JwksUnavailableError('JWKS endpoint returned malformed JSON');
+  }
   const keys = Array.isArray(body?.keys) ? body.keys : [];
   const keysByKid = new Map();
   let fallbackKey = null;
@@ -206,7 +225,19 @@ async function verifyToken(token) {
   try {
     const publicKey = await resolvePublicKey(header.kid);
     return verifyTokenWithPublicKey(token, publicKey);
-  } catch {
+  } catch (err) {
+    if (err instanceof JwksUnavailableError) {
+      if (getEnvConfig().nodeEnv !== 'test') {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            timestamp: new Date().toISOString(),
+            message: err.message,
+          })
+        );
+      }
+      throw err;
+    }
     return null;
   }
 }
@@ -240,6 +271,7 @@ function signDevToken(payload, expiresInSeconds = 60 * 60 * 24) {
 }
 
 module.exports = {
+  JwksUnavailableError,
   signDevToken,
   verifyToken,
   verifyTokenWithPublicKey,

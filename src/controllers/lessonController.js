@@ -86,7 +86,7 @@ exports.getLessons = async (req, res, next) => {
 };
 
 // @desc    Get lessons for Admin Studio (includes checkpoint answers and archive metadata)
-// @route   GET /api/lessons/admin?courseId=...&includeArchived=true&page=1&limit=50
+// @route   GET /api/lessons/admin?courseId=...&includeArchived=false&page=1&limit=50
 exports.getAdminLessons = async (req, res, next) => {
   try {
     const { courseId, level, includeArchived } = req.query;
@@ -196,9 +196,17 @@ exports.verifyCheckpoint = async (req, res, next) => {
 // @route   POST /api/lessons
 exports.createLesson = async (req, res, next) => {
   try {
-    const parentCourseExists = await Course.exists({ courseId: req.body.courseId });
-    if (!parentCourseExists) {
+    const parentCourse = await Course.findOne({ courseId: req.body.courseId }).select(
+      'courseId isArchived'
+    );
+    if (!parentCourse) {
       return res.status(404).json({ success: false, message: 'Parent course not found' });
+    }
+    if (parentCourse.isArchived) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot create a lesson under an archived course. Restore the course first.',
+      });
     }
 
     const payload = normalizeLessonPayload(req.body);
