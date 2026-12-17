@@ -1,3 +1,4 @@
+const os = require('os');
 const request = require('supertest');
 const dotenv = require('dotenv');
 const mongoose = require('mongoose');
@@ -34,7 +35,10 @@ beforeAll(async () => {
   const testMongoUri = resolveSafeIsolatedTestMongoUri();
   if (testMongoUri) {
     try {
-      await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(testMongoUri, {
+        serverSelectionTimeoutMS: 5000,
+        runtimeAdapters: { os },
+      });
     } catch (err) {
       if (/Refusing to run automated tests/i.test(err?.message || '')) {
         throw err;

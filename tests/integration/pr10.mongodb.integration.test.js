@@ -1,3 +1,4 @@
+const os = require('os');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const app = require('../../src/app');
@@ -87,7 +88,10 @@ describeIfMongo('PR 10 Real Isolated MongoDB Integration Suite', () => {
 
   beforeAll(async () => {
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(isolatedUri, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(isolatedUri, {
+        serverSelectionTimeoutMS: 5000,
+        runtimeAdapters: { os },
+      });
     }
     await Promise.all([
       Course.init(),
