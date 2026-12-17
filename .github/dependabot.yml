@@ -5,6 +5,16 @@ updates:
     schedule:
       interval: 'weekly'
     open-pull-requests-limit: 5
+    groups:
+      dev-tooling:
+        dependency-type: 'development'
+        update-types:
+          - 'minor'
+          - 'patch'
+      production-patches:
+        dependency-type: 'production'
+        update-types:
+          - 'patch'
     labels:
       - 'dependencies'
       - 'security'
@@ -14,6 +24,11 @@ updates:
     schedule:
       interval: 'weekly'
     open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        update-types:
+          - 'minor'
+          - 'patch'
     labels:
       - 'dependencies'
       - 'ci'
