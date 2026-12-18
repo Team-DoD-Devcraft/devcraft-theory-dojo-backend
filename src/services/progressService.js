@@ -214,35 +214,41 @@ async function recordDailyActivityAtomically(userId, courseId, activityTimestamp
     { $set: { [`weeklyActivity.${dayIdx}.active`]: true } }
   );
 
-  // Advance streak only for the chronologically latest day and never rewind lastActiveDate on late retries
-  const continuedStreak = await Progress.findOneAndUpdate(
-    { userId, courseId, lastActiveDate: previousDay },
-    { $set: { lastActiveDate: activityDay }, $inc: { streakDays: 1 } },
-    { new: true }
-  );
-  if (continuedStreak) return continuedStreak;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    // Advance streak only for the chronologically latest day and never rewind lastActiveDate on late retries
+    const continuedStreak = await Progress.findOneAndUpdate(
+      { userId, courseId, lastActiveDate: previousDay },
+      { $set: { lastActiveDate: activityDay }, $inc: { streakDays: 1 } },
+      { new: true }
+    );
+    if (continuedStreak) return continuedStreak;
 
-  const existing = await Progress.findOne({ userId, courseId });
-  if (existing && existing.lastActiveDate && existing.lastActiveDate > activityDay) {
-    return existing;
+    const existing = await Progress.findOne({ userId, courseId });
+    if (existing && existing.lastActiveDate && existing.lastActiveDate > activityDay) {
+      return existing;
+    }
+
+    const resetStreak = await Progress.findOneAndUpdate(
+      {
+        userId,
+        courseId,
+        lastActiveDate: { $nin: [activityDay, previousDay] },
+        $or: [
+          { lastActiveDate: { $exists: false } },
+          { lastActiveDate: '' },
+          { lastActiveDate: { $lt: activityDay } },
+        ],
+      },
+      { $set: { lastActiveDate: activityDay, streakDays: 1 } },
+      { new: true }
+    );
+    if (resetStreak) return resetStreak;
+
+    const current = await Progress.findOne({ userId, courseId });
+    if (!current || current.lastActiveDate !== previousDay || attempt === 1) {
+      return current;
+    }
   }
-
-  const resetStreak = await Progress.findOneAndUpdate(
-    {
-      userId,
-      courseId,
-      lastActiveDate: { $nin: [activityDay, previousDay] },
-      $or: [
-        { lastActiveDate: { $exists: false } },
-        { lastActiveDate: '' },
-        { lastActiveDate: { $lt: activityDay } },
-      ],
-    },
-    { $set: { lastActiveDate: activityDay, streakDays: 1 } },
-    { new: true }
-  );
-  if (resetStreak) return resetStreak;
-
   return Progress.findOne({ userId, courseId });
 }
 

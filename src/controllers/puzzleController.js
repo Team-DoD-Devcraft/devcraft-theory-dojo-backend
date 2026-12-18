@@ -326,7 +326,11 @@ exports.submitPuzzleBatch = async (req, res, next) => {
     let recoveredAttempt = null;
     if (orphanedPending) {
       recoveredAttempt = await finalizePendingAttemptAtomically(req.user, orphanedPending);
-      if (!hierarchyActive) {
+      const matchesRequestedKey =
+        !submissionKey ||
+        !orphanedPending.submissionKey ||
+        orphanedPending.submissionKey === submissionKey;
+      if (!hierarchyActive && matchesRequestedKey) {
         return res.status(200).json({
           success: true,
           recovered: true,

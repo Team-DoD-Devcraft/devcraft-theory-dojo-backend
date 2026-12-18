@@ -41,6 +41,12 @@ function matchesFilter(doc, filter = {}) {
       }
       continue;
     }
+    if (key === '$and') {
+      if (!condition.every((subFilter) => matchesFilter(doc, subFilter))) {
+        return false;
+      }
+      continue;
+    }
 
     const val = getByPath(doc, key);
     if (Array.isArray(condition)) {
@@ -51,6 +57,9 @@ function matchesFilter(doc, filter = {}) {
       ) {
         return false;
       }
+    } else if (condition instanceof Date) {
+      const valTime = val instanceof Date ? val.getTime() : NaN;
+      if (valTime !== condition.getTime()) return false;
     } else if (condition && typeof condition === 'object') {
       if ('$ne' in condition) {
         if (Array.isArray(val) ? val.includes(condition.$ne) : val === condition.$ne) return false;
@@ -1222,12 +1231,143 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
       return baseUpdateImpl(filter, update);
     });
 
-    const applied = await reconcileLearnerSubjectMapping({
-      legacyUserId: 'legacy-cas',
-      canonicalSub: 'sub-cas',
+    try {
+      const applied = await reconcileLearnerSubjectMapping({
+        legacyUserId: 'legacy-cas',
+        canonicalSub: 'sub-cas',
+        dryRun: false,
+      });
+      expect(applied.progressMerged).toBe(1);
+      expect(store.progresses.find((p) => p.userId === 'sub-cas').streakDays).toBe(99);
+    } finally {
+      Progress.updateOne.mockImplementation(baseUpdateImpl);
+    }
+  });
+
+  it('should preserve rewardGrants attribution across subject merge and prevent stale video/idempotency edge cases', async () => {
+    const fullAdmin = mintToken({
+      sub: 'admin-edge',
+      email: 'admin-edge@devcraft.io',
+      role: 'admin',
+      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
+    });
+    const learner = mintToken({
+      sub: 'learner-k2-test',
+      email: 'k2@devcraft.io',
+    });
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'edge-course', title: 'Edge Course' })
+      .expect(201);
+
+    // 1. Legacy lesson carrying stored _id inside nested video markers/checkpoints accepts partial video PUT
+    store.lessons.push(
+      attachSave({
+        _id: 'legacy-subdoc-lesson',
+        lessonId: 777,
+        courseId: 'edge-course',
+        title: 'Legacy Video Lesson',
+        minutes: 5,
+        order: 1,
+        isArchived: false,
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        video: {
+          title: 'Intro',
+          url: '',
+          durationSeconds: 60,
+          startSec: 0,
+          caption: 'Old',
+          markers: [{ _id: 'sub-m1', sec: 10, label: 'Hook', checkpoint: true }],
+          checkpoints: [
+            { _id: 'sub-c1', sec: 10, prompt: 'Pick?', code: 'const a = 1;', answers: ['1'] },
+          ],
+        },
+      })
+    );
+
+    const updated = await request(app)
+      .put('/api/lessons/777')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ video: { caption: 'Clean Caption' } })
+      .expect(200);
+    expect(updated.body.data.video.caption).toBe('Clean Caption');
+
+    // Concurrent video update conflict returns 409 instead of silently overwriting
+    const baseFindAndUpdate = Lesson.findOneAndUpdate.getMockImplementation();
+    Lesson.findOneAndUpdate.mockImplementationOnce(async (filter, update, opts) => {
+      const target = store.lessons.find((l) => l.lessonId === 777);
+      if (target) target.updatedAt = new Date(Date.now() + 1000);
+      return baseFindAndUpdate(filter, update, opts);
+    });
+    await request(app)
+      .put('/api/lessons/777')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ video: { caption: 'Lost Update' } })
+      .expect(409);
+
+    // 2. Unused fresh key K2 against an archived lesson returns 404 (not pending K1's result)
+    await request(app)
+      .patch('/api/lessons/777/archive')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .expect(200);
+    store.attempts.push({
+      _id: 'pend-k1',
+      userId: 'learner-k2-test',
+      courseId: 'edge-course',
+      lessonId: 777,
+      attempt: 1,
+      score: 1,
+      total: 1,
+      passed: true,
+      xpAwarded: 0,
+      status: 'pending',
+      submissionKey: 'key-1',
+      pendingGrant: { solvedRewards: [] },
+      missedTopics: [],
+      results: [],
+      createdAt: new Date(),
+    });
+    await request(app)
+      .post('/api/puzzles/submit')
+      .set('Authorization', `Bearer ${learner}`)
+      .set('X-Idempotency-Key', 'key-2-fresh')
+      .send({ courseId: 'edge-course', lessonId: 777, answers: { 1: 'ans' } })
+      .expect(404);
+
+    // 3. Migration merges legacy rewardGrants (p_* & l_*) into canonical progress
+    store.progresses.push(
+      attachSave({
+        _id: 'prog-leg-grants',
+        userId: 'leg-grants',
+        courseId: 'edge-course',
+        completedLessons: [777],
+        solvedPuzzles: [101],
+        totalXp: 75,
+        rewardGrants: new Map([
+          ['p_101', 'pend-leg-1'],
+          ['l_777', 'pend-leg-1'],
+        ]),
+      }),
+      attachSave({
+        _id: 'prog-canon-grants',
+        userId: 'sub-grants',
+        courseId: 'edge-course',
+        completedLessons: [],
+        solvedPuzzles: [],
+        totalXp: 0,
+        rewardGrants: new Map([['p_202', 'canon-keep']]),
+      })
+    );
+    await reconcileLearnerSubjectMapping({
+      legacyUserId: 'leg-grants',
+      canonicalSub: 'sub-grants',
       dryRun: false,
     });
-    expect(applied.progressMerged).toBe(1);
-    expect(store.progresses.find((p) => p.userId === 'sub-cas').streakDays).toBe(99);
+    const mergedCanon = store.progresses.find((p) => p.userId === 'sub-grants');
+    expect(mergedCanon.rewardGrants.p_101).toBe('pend-leg-1');
+    expect(mergedCanon.rewardGrants.l_777).toBe('pend-leg-1');
+    expect(mergedCanon.rewardGrants.p_202).toBe('canon-keep');
   });
 });

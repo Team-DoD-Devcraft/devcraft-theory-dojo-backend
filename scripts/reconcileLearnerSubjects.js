@@ -75,6 +75,25 @@ function mergeLastActiveDate(dateA = '', dateB = '') {
   return a >= b ? a : b;
 }
 
+function toPlainRewardGrants(raw) {
+  if (!raw) return {};
+  if (raw instanceof Map) {
+    return Object.fromEntries(raw.entries());
+  }
+  if (typeof raw === 'object') {
+    return { ...raw };
+  }
+  return {};
+}
+
+function mergeRewardGrants(targetGrants, legacyGrants) {
+  const merged = {
+    ...toPlainRewardGrants(legacyGrants),
+    ...toPlainRewardGrants(targetGrants),
+  };
+  return merged;
+}
+
 async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
   const courseId = legacyDoc.courseId;
 
@@ -112,14 +131,28 @@ async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
     const safeTotalXp = Math.max(recomputedXp, targetDoc.totalXp || 0, legacyDoc.totalXp || 0);
     const mergedWeek = mergeWeeklyActivity(targetDoc.weeklyActivity, legacyDoc.weeklyActivity);
     const mergedLastDate = mergeLastActiveDate(targetDoc.lastActiveDate, legacyDoc.lastActiveDate);
+    const mergedRewardGrants = mergeRewardGrants(targetDoc.rewardGrants, legacyDoc.rewardGrants);
+
+    const casConditions = [];
+    if (typeof targetDoc.streakDays === 'number') {
+      casConditions.push({ streakDays: targetDoc.streakDays });
+    } else {
+      casConditions.push({ $or: [{ streakDays: 0 }, { streakDays: { $exists: false } }] });
+    }
+    if (typeof targetDoc.lastActiveDate === 'string' && targetDoc.lastActiveDate.length > 0) {
+      casConditions.push({ lastActiveDate: targetDoc.lastActiveDate });
+    } else {
+      casConditions.push({
+        $or: [{ lastActiveDate: '' }, { lastActiveDate: { $exists: false } }],
+      });
+    }
 
     const casFilter = {
       _id: targetDoc._id,
       completedLessons: targetDoc.completedLessons || [],
       solvedPuzzles: targetDoc.solvedPuzzles || [],
       totalXp: targetDoc.totalXp || 0,
-      streakDays: targetDoc.streakDays ?? 0,
-      lastActiveDate: targetDoc.lastActiveDate ?? '',
+      $and: casConditions,
       ...(typeof targetDoc.__v === 'number' ? { __v: targetDoc.__v } : {}),
     };
     if (Array.isArray(targetDoc.weeklyActivity) && targetDoc.weeklyActivity.length === 7) {
@@ -137,6 +170,7 @@ async function mergeProgressCourseAtomically(legacyDoc, cleanSub, cleanEmail) {
         streakDays: Math.max(targetDoc.streakDays || 0, legacyDoc.streakDays || 0),
         weeklyActivity: mergedWeek,
         lastActiveDate: mergedLastDate,
+        ...(Object.keys(mergedRewardGrants).length > 0 ? { rewardGrants: mergedRewardGrants } : {}),
         ...(cleanEmail ? { userEmail: cleanEmail } : {}),
       },
       ...(typeof targetDoc.__v === 'number' ? { $inc: { __v: 1 } } : {}),

@@ -228,7 +228,9 @@ exports.createLesson = async (req, res, next) => {
 
 function toPlainSubdoc(doc) {
   if (!doc || typeof doc !== 'object') return {};
-  return typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  const plain = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  delete plain._id;
+  return plain;
 }
 
 // @desc    Update lesson content (lessonId and courseId are immutable; partial video updates merge cleanly)
@@ -281,12 +283,26 @@ exports.updateLesson = async (req, res, next) => {
     }
 
     const payload = normalizeLessonPayload(rawUpdate);
-    const updated = await Lesson.findOneAndUpdate(
-      { lessonId },
-      { $set: payload },
-      { new: true, runValidators: true }
-    );
+    const updateFilter = {
+      lessonId,
+      ...(rawUpdate.video && existing.updatedAt ? { updatedAt: existing.updatedAt } : {}),
+      ...(rawUpdate.video && typeof existing.__v === 'number' ? { __v: existing.__v } : {}),
+    };
+    const updateOps = {
+      $set: payload,
+      ...(typeof existing.__v === 'number' ? { $inc: { __v: 1 } } : {}),
+    };
+    const updated = await Lesson.findOneAndUpdate(updateFilter, updateOps, {
+      new: true,
+      runValidators: true,
+    });
     if (!updated) {
+      if (rawUpdate.video && (await Lesson.exists({ lessonId }))) {
+        return res.status(409).json({
+          success: false,
+          message: 'Lesson video was modified concurrently. Please reload and retry.',
+        });
+      }
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
 
