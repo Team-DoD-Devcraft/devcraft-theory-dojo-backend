@@ -3,11 +3,16 @@ dotenv.config();
 
 const { validateEnv } = require('./config/env');
 const { connectDB, disconnectDB } = require('./config/db');
+const Progress = require('./models/Progress');
+const PuzzleAttempt = require('./models/PuzzleAttempt');
 const app = require('./app');
 
 async function startServer() {
   const config = validateEnv();
-  await connectDB();
+  const conn = await connectDB();
+  if (conn) {
+    await Promise.all([Progress.init(), PuzzleAttempt.init()]);
+  }
 
   const server = app.listen(config.port, () => {
     console.log('===============================================');

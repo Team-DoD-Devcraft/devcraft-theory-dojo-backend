@@ -3,7 +3,9 @@ const Course = require('../models/Course');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
 const {
   getOrCreateProgress,
+  reconcileCurrentLessonByCurriculumOrder,
   completeLessonAtomically,
+  recoverPendingAttemptsForUser,
   defaultWeek,
 } = require('../services/progressService');
 const { toProgressDto } = require('../utils/dtos');
@@ -35,14 +37,22 @@ exports.getUserProgress = async (req, res, next) => {
     }
 
     const courseId = req.query.courseId || 'react-fundamentals';
-    const progress = await getOrCreateProgress(req.user, courseId);
 
+    // Finalize any interrupted pending attempts before reading progress or history
+    await recoverPendingAttemptsForUser(req.user, courseId);
+
+    const baseProgress = await getOrCreateProgress(req.user, courseId);
+    const reconciledProgress =
+      (await reconcileCurrentLessonByCurriculumOrder(authUserId, courseId)) || baseProgress;
+
+    // Security: strictly match immutable authUserId; never associate attempts by unverified email equality
     const [courseDoc, lessonDocs, attempts] = await Promise.all([
       Course.findOne({ courseId }),
-      Lesson.find({ courseId }).sort({ order: 1 }),
+      Lesson.find({ courseId }).sort({ order: 1, lessonId: 1 }),
       PuzzleAttempt.find({
-        $or: [{ userId: authUserId }, { userEmail: authEmail, userId: { $exists: false } }],
+        userId: authUserId,
         courseId,
+        status: { $ne: 'pending' },
       }).sort({ createdAt: -1 }),
     ]);
 
@@ -92,7 +102,7 @@ exports.getUserProgress = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: toProgressDto({
-        progress,
+        progress: reconciledProgress,
         courseId,
         defaultWeek,
         insight,
@@ -104,26 +114,25 @@ exports.getUserProgress = async (req, res, next) => {
   }
 };
 
-// @desc    Mark a lesson as completed (atomic, idempotent, no duplicate XP)
+// @desc    Mark a lesson as completed (atomic, idempotent, curriculum-order progression)
 // @route   POST /api/progress/complete-lesson
 exports.completeLesson = async (req, res, next) => {
   try {
     const parsedLessonId = Number(req.body.lessonId);
     const courseId = req.body.courseId || 'react-fundamentals';
 
-    const lessonExists = await Lesson.exists({ lessonId: parsedLessonId, courseId });
-    if (!lessonExists) {
+    const [courseActive, lessonActive] = await Promise.all([
+      Course.exists({ courseId, isArchived: { $ne: true } }),
+      Lesson.exists({ lessonId: parsedLessonId, courseId, isArchived: { $ne: true } }),
+    ]);
+    if (!courseActive || !lessonActive) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
-
-    const totalLessonsInCourse = await Lesson.countDocuments({ courseId });
-    const nextLessonId = Math.min(parsedLessonId + 1, Math.max(totalLessonsInCourse, 1));
 
     const { progress, xpAwarded } = await completeLessonAtomically({
       user: req.user,
       courseId,
       lessonId: parsedLessonId,
-      nextLessonId,
     });
 
     return res.status(200).json({

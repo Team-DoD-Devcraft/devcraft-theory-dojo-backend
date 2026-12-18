@@ -29,10 +29,21 @@ const CourseSchema = new mongoose.Schema(
     category: {
       type: String,
       default: 'Frontend Development',
+      trim: true,
     },
     icon: {
       type: String,
       default: 'CodeXml',
+      trim: true,
+    },
+    isArchived: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
     },
   },
   {

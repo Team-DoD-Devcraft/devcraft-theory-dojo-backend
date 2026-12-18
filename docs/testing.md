@@ -2,23 +2,22 @@
 
 ## Test Organization
 
-- `tests/unit/` — Pure business logic, asymmetric `RS256`/JWKS verification, `requirePermission`, DTO answer-stripping, and mocked concurrent XP race guards (runs completely offline).
-- `tests/integration/` — Express + Supertest route specs verifying `/api/health`, `/api/ready`, strict Zod `400` mass-assignment rejection, `401`/`403` access control, `404` checks, and live MongoDB grading/XP persistence when connected.
+- `tests/unit/` — Pure business logic, asymmetric `RS256`/JWKS verification, `requirePermission`, DTO answer-stripping, strict Zod + 3-tier URL validation, and mocked Supertest admin lifecycle / recovery suites (runs completely offline).
+- `tests/integration/` — Express + Supertest suites verifying health/readiness probes, auth guards, grading/XP idempotency, concurrent Counter allocations, archive/restore hierarchy, and crash recovery against an **isolated** MongoDB instance (`MONGO_URI_TEST`).
 
 ## Commands
 
 ```bash
-npm run lint           # Run ESLint across src/ and tests/
+npm run lint           # Run ESLint across src/, tests/, and scripts/
 npm run format:check   # Verify Prettier formatting
 npm test               # Run Jest unit + integration suites (--runInBand)
 npm run test:debug     # Diagnose open handles if tests ever hang
 ```
 
-## Dedicated Database Integration Testing Configuration
+## Isolated Database Integration Testing Configuration
 
-Full database integration testing runs against an **isolated test database** after organization/repository setup:
+Full database integration testing runs against an **isolated local or CI MongoDB database** (`mongodb://127.0.0.1:27017/...` in CI via GitHub Actions `mongo:7` service container):
 
-1. **Dedicated Database & Scoped User:** Create a dedicated MongoDB Atlas test database (`devcraft_theory_dojo_test`) and a scoped test DB user (`theory_dojo_test_user` with `readWrite` restricted to `devcraft_theory_dojo_test` only).
-2. **Environment Variable (`MONGO_URI_TEST`):** Integration tests prefer `MONGO_URI_TEST` before falling back to `MONGO_URI` (see `.env.test.example`). Store CI test credentials only in GitHub Actions Repository Secrets (`MONGO_URI_TEST`) — never commit real test credentials.
-3. **Restricted Atlas Network Access:** Keep MongoDB Atlas Network Access restricted to approved developer/runner IPs (or private/peered runners). **Never open Atlas to `0.0.0.0/0` just to make tests pass.**
-4. **Offline Fallback Behavior:** When neither `MONGO_URI_TEST` nor `MONGO_URI` is reachable, unit tests and HTTP/auth/validation integration assertions still run, while DB-dependent checks return cleanly under `if (!dbReady) return;`. Do not report full database integration validation as complete unless `dbReady === true`.
+1. **Isolated Local / CI Database (`MONGO_URI_TEST`):** Use an isolated local MongoDB database (see `.env.test.example`), never production or staging `MONGO_URI`. Automated tests **strictly read `MONGO_URI_TEST` only** (zero fallback to `MONGO_URI`) and refuse `mongodb+srv://` / `.mongodb.net` hosts by default unless `ALLOW_REMOTE_TEST_DB=true` is explicitly set for a dedicated remote test DB.
+2. **Restricted Remote Test DB (Optional):** If running against a dedicated remote Atlas test database (`devcraft_theory_dojo_test` with a scoped user restricted solely to `devcraft_theory_dojo_test`), keep Network Access restricted to approved runner IPs (**never `0.0.0.0/0`**) and set `ALLOW_REMOTE_TEST_DB=true` explicitly.
+3. **Offline Fallback Behavior:** When `MONGO_URI_TEST` is unset locally, unit tests and HTTP/auth/validation integration assertions still run, while DB-dependent integration tests are skipped. Do not report live DB integration validation as complete unless `MONGO_URI_TEST` connected cleanly.

@@ -1,3 +1,4 @@
+const os = require('os');
 const mongoose = require('mongoose');
 const { getEnvConfig } = require('./env');
 
@@ -14,6 +15,7 @@ async function connectDB() {
   try {
     const conn = await mongoose.connect(mongoUri, {
       serverSelectionTimeoutMS: 5000,
+      runtimeAdapters: { os },
     });
     console.log(`[Database] MongoDB Connected: ${conn.connection.host}/${conn.connection.name}`);
     return conn;
