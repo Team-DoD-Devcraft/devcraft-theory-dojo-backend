@@ -233,6 +233,18 @@ function toPlainSubdoc(doc) {
   return plain;
 }
 
+function syncMarkersForPartialCheckpoints(existingMarkers, nextCheckpoints) {
+  const nextCheckpointSecs = new Set(nextCheckpoints.map((cp) => cp.sec));
+  return existingMarkers
+    .map(toPlainSubdoc)
+    .filter((marker) => !marker.checkpoint || nextCheckpointSecs.has(marker.sec))
+    .map((marker) =>
+      nextCheckpointSecs.has(marker.sec) && !marker.checkpoint
+        ? { ...marker, checkpoint: true }
+        : marker
+    );
+}
+
 // @desc    Update lesson content (lessonId and courseId are immutable; partial video updates merge cleanly)
 // @route   PUT /api/lessons/:lessonId
 exports.updateLesson = async (req, res, next) => {
@@ -249,6 +261,16 @@ exports.updateLesson = async (req, res, next) => {
 
     if (rawUpdate.video) {
       const existingVideo = toPlainSubdoc(existing.video);
+      const hasExplicitMarkers = Object.prototype.hasOwnProperty.call(rawUpdate.video, 'markers');
+      const hasCheckpointsUpdate =
+        Object.prototype.hasOwnProperty.call(rawUpdate.video, 'checkpoints') &&
+        Array.isArray(rawUpdate.video.checkpoints);
+      const baseMarkers = Array.isArray(existingVideo.markers)
+        ? hasCheckpointsUpdate && !hasExplicitMarkers
+          ? syncMarkersForPartialCheckpoints(existingVideo.markers, rawUpdate.video.checkpoints)
+          : existingVideo.markers.map(toPlainSubdoc)
+        : [];
+
       const mergedVideo = {
         title: existingVideo.title ?? '',
         url: existingVideo.url ?? '',
@@ -259,9 +281,7 @@ exports.updateLesson = async (req, res, next) => {
         captions: Array.isArray(existingVideo.captions) ? existingVideo.captions : [],
         provider: existingVideo.provider ?? 'cdn',
         thumbnailUrl: existingVideo.thumbnailUrl ?? '',
-        markers: Array.isArray(existingVideo.markers)
-          ? existingVideo.markers.map(toPlainSubdoc)
-          : [],
+        markers: baseMarkers,
         checkpoints: Array.isArray(existingVideo.checkpoints)
           ? existingVideo.checkpoints.map(toPlainSubdoc)
           : [],

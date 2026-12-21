@@ -1370,4 +1370,128 @@ describe('Theory Dojo PR 1 — Content Lifecycle, DTO Security, Recovery & Rollb
     expect(mergedCanon.rewardGrants.l_777).toBe('pend-leg-1');
     expect(mergedCanon.rewardGrants.p_202).toBe('canon-keep');
   });
+
+  it('should sync checkpoint markers cleanly on partial video.checkpoints updates while rejecting mismatched explicit markers', async () => {
+    const fullAdmin = mintToken({
+      sub: 'admin-cp-sync',
+      email: 'admin-cp@devcraft.io',
+      role: 'admin',
+      permissions: ALL_THEORY_DOJO_ADMIN_PERMISSIONS,
+    });
+
+    await request(app)
+      .post('/api/courses')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ courseId: 'cp-sync-course', title: 'Checkpoint Sync Course' })
+      .expect(201);
+
+    const created = await request(app)
+      .post('/api/lessons')
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        courseId: 'cp-sync-course',
+        title: 'Checkpoint Sync Lesson',
+        minutes: 6,
+        order: 1,
+        video: {
+          title: 'Intro Video',
+          url: 'https://youtu.be/dQw4w9WgXcQ',
+          durationSeconds: 30,
+          provider: 'youtube',
+          markers: [
+            { sec: 5, label: 'Initial CP', checkpoint: true },
+            { sec: 12, label: 'Chapter Two', checkpoint: false },
+          ],
+          checkpoints: [
+            {
+              sec: 5,
+              prompt: 'First Q',
+              label: 'Initial CP',
+              code: 'const x = __BLANK__;',
+              answers: ['1'],
+            },
+          ],
+        },
+      })
+      .expect(201);
+
+    const lessonId = created.body.data.lessonId;
+
+    // 1. Replace checkpoint (5s -> 12s existing non-checkpoint marker) without passing markers
+    const movedToExistingMarker = await request(app)
+      .put(`/api/lessons/${lessonId}`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        video: {
+          checkpoints: [
+            {
+              sec: 12,
+              prompt: 'Moved to chapter 2',
+              label: 'Chapter Two CP',
+              code: 'const y = __BLANK__;',
+              answers: ['2'],
+            },
+          ],
+        },
+      })
+      .expect(200);
+
+    expect(movedToExistingMarker.body.data.video.checkpoints).toHaveLength(1);
+    expect(movedToExistingMarker.body.data.video.checkpoints[0].sec).toBe(12);
+    expect(movedToExistingMarker.body.data.video.markers).toEqual([
+      { sec: 12, label: 'Chapter Two', description: '', checkpoint: true },
+    ]);
+
+    // 2. Move checkpoint to new timestamp (12s -> 20s) without passing markers
+    const movedToNewSec = await request(app)
+      .put(`/api/lessons/${lessonId}`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        video: {
+          checkpoints: [
+            {
+              sec: 20,
+              prompt: 'Moved to 20s',
+              label: 'Late CP',
+              code: 'const z = __BLANK__;',
+              answers: ['3'],
+            },
+          ],
+        },
+      })
+      .expect(200);
+
+    expect(movedToNewSec.body.data.video.markers).toEqual([
+      { sec: 20, label: 'Late CP', description: '', checkpoint: true },
+    ]);
+
+    // 3. Clear checkpoints cleanly without passing markers
+    const cleared = await request(app)
+      .put(`/api/lessons/${lessonId}`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({ video: { checkpoints: [] } })
+      .expect(200);
+
+    expect(cleared.body.data.video.checkpoints).toEqual([]);
+    expect(cleared.body.data.video.markers).toEqual([]);
+
+    // 4. Explicit mismatched markers alongside checkpoints must still be rejected with 400
+    await request(app)
+      .put(`/api/lessons/${lessonId}`)
+      .set('Authorization', `Bearer ${fullAdmin}`)
+      .send({
+        video: {
+          markers: [{ sec: 5, label: 'Orphan', checkpoint: true }],
+          checkpoints: [
+            {
+              sec: 15,
+              prompt: 'Mismatch',
+              code: 'const m = __BLANK__;',
+              answers: ['4'],
+            },
+          ],
+        },
+      })
+      .expect(400);
+  });
 });
