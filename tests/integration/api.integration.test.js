@@ -1,3 +1,4 @@
+const os = require('os');
 const request = require('supertest');
 const dotenv = require('dotenv');
 const mongoose = require('mongoose');
@@ -7,6 +8,7 @@ const app = require('../../src/app');
 const Progress = require('../../src/models/Progress');
 const PuzzleAttempt = require('../../src/models/PuzzleAttempt');
 const { signDevToken } = require('../../src/utils/jwt');
+const { upsertStarterCurriculum } = require('../../src/seeds/seedData');
 
 jest.setTimeout(20000);
 
@@ -14,28 +16,55 @@ const TEST_USER_EMAIL = `jest.learner.${Date.now()}@devcraft.io`;
 let authToken = '';
 let dbReady = false;
 
+function resolveSafeIsolatedTestMongoUri() {
+  const raw = (process.env.MONGO_URI_TEST || '').trim();
+  if (!raw) return '';
+
+  if (
+    (/mongodb\+srv:\/\//i.test(raw) || /\.mongodb\.net/i.test(raw)) &&
+    process.env.ALLOW_REMOTE_TEST_DB !== 'true'
+  ) {
+    throw new Error(
+      'Refusing to run automated tests against a MongoDB Atlas URI. Point MONGO_URI_TEST at an isolated local/CI MongoDB instance.'
+    );
+  }
+  return raw;
+}
+
 beforeAll(async () => {
-  const testMongoUri = (process.env.MONGO_URI_TEST || process.env.MONGO_URI || '').trim();
+  const testMongoUri = resolveSafeIsolatedTestMongoUri();
   if (testMongoUri) {
     try {
-      await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
-      dbReady = mongoose.connection.readyState === 1;
-    } catch {
-      dbReady = false;
+      await mongoose.connect(testMongoUri, {
+        serverSelectionTimeoutMS: 5000,
+        runtimeAdapters: { os },
+      });
+    } catch (err) {
+      if (/Refusing to run automated tests/i.test(err?.message || '')) {
+        throw err;
+      }
       if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect().catch(() => {});
       }
     }
+
+    if (mongoose.connection.readyState === 1) {
+      await upsertStarterCurriculum();
+      dbReady = true;
+    }
   }
-}, 15000);
+}, 20000);
 
 afterAll(async () => {
-  if (dbReady) {
-    await Progress.deleteMany({ userEmail: TEST_USER_EMAIL });
-    await PuzzleAttempt.deleteMany({ userEmail: TEST_USER_EMAIL });
-  }
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
+  try {
+    if (dbReady) {
+      await Progress.deleteMany({ userEmail: TEST_USER_EMAIL });
+      await PuzzleAttempt.deleteMany({ userEmail: TEST_USER_EMAIL });
+    }
+  } finally {
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
   }
 }, 15000);
 
@@ -92,14 +121,16 @@ describe('DevCraft Theory Dojo API Suite (Integration)', () => {
       authToken = res.body.token;
     });
 
-    it('should disable /api/auth/session in production', async () => {
+    it('should disable /api/auth/session in staging and production', async () => {
       const prevEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = 'production';
       try {
-        const res = await request(app)
-          .post('/api/auth/session')
-          .send({ email: TEST_USER_EMAIL, name: 'Prod Attempt' });
-        expect(res.statusCode).toBe(404);
+        for (const deployedEnv of ['staging', 'production']) {
+          process.env.NODE_ENV = deployedEnv;
+          const res = await request(app)
+            .post('/api/auth/session')
+            .send({ email: TEST_USER_EMAIL, name: 'Deployed Attempt' });
+          expect(res.statusCode).toBe(404);
+        }
       } finally {
         process.env.NODE_ENV = prevEnv;
       }

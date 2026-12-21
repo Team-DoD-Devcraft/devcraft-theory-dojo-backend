@@ -1,8 +1,10 @@
 openapi: 3.0.3
 info:
   title: DevCraft Theory Dojo API
-  version: 1.0.0
-  description: Interactive lessons, video checkpoints, code puzzle grading, and atomic XP progress tracking for DevCraft.
+  version: 1.1.0
+  description: >
+    Interactive lessons, video checkpoints, code puzzle grading, soft-archiving content lifecycle,
+    and atomic XP progress tracking for DevCraft.
 servers:
   - url: http://localhost:5001/api
     description: Local development server
@@ -13,7 +15,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Asymmetric RS256/ES256 access token issued by devcraft-auth-backend.
+      description: Asymmetric RS256/ES256 access token issued by devcraft-auth-backend with immutable `sub` claim.
   schemas:
     ErrorResponse:
       type: object
@@ -26,12 +28,22 @@ components:
     CourseDto:
       type: object
       properties:
-        courseId: { type: string }
+        courseId: { type: string, example: react-fundamentals }
         title: { type: string }
         description: { type: string }
         level: { type: string, enum: [Beginner, Intermediate, Advanced] }
         totalLessons: { type: integer }
         category: { type: string }
+        icon: { type: string }
+    AdminCourseDto:
+      allOf:
+        - $ref: '#/components/schemas/CourseDto'
+        - type: object
+          properties:
+            isArchived: { type: boolean }
+            archivedAt: { type: string, format: date-time, nullable: true }
+            createdAt: { type: string, format: date-time, nullable: true }
+            updatedAt: { type: string, format: date-time, nullable: true }
     PuzzleDto:
       type: object
       properties:
@@ -46,6 +58,19 @@ components:
         code: { type: string }
         hint: { type: string }
         xpReward: { type: integer }
+    AdminPuzzleDto:
+      allOf:
+        - $ref: '#/components/schemas/PuzzleDto'
+        - type: object
+          properties:
+            answers:
+              type: array
+              items: { type: string }
+            explanation: { type: string }
+            isArchived: { type: boolean }
+            archivedAt: { type: string, format: date-time, nullable: true }
+            createdAt: { type: string, format: date-time, nullable: true }
+            updatedAt: { type: string, format: date-time, nullable: true }
 
 paths:
   /health:
@@ -64,32 +89,34 @@ paths:
           description: Database unavailable
   /auth/session:
     post:
-      summary: Development-only learner token helper (disabled in production)
+      summary: Development-only learner token helper (disabled with 404 in staging and production; never grants admin permissions)
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [email]
               properties:
                 email: { type: string, format: email }
                 name: { type: string }
       responses:
-        '200': { description: RS256 development token issued }
+        '200': { description: RS256 development learner token issued }
         '400': { description: Validation error }
-        '404': { description: Disabled in production }
+        '404': { description: Disabled in staging and production }
   /auth/me:
     get:
-      summary: Return current verified learner claims
+      summary: Return current verified user claims
       security:
         - BearerAuth: []
       responses:
         '200': { description: Verified token claims }
         '401': { description: Unauthorized }
+
   /courses:
     get:
-      summary: List all courses (paginated)
+      summary: List active courses for learners (paginated; excludes archived courses)
       parameters:
         - name: page
           in: query
@@ -99,7 +126,7 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
       responses:
         '200':
-          description: Paginated array of courses
+          description: Paginated array of active CourseDto with dynamic active totalLessons
     post:
       summary: Create a course (requires course:create permission)
       security:
@@ -109,9 +136,29 @@ paths:
         '400': { description: Validation error }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '409': { description: Duplicate courseId }
+  /admin/courses:
+    get:
+      summary: List courses for Admin Studio on non-conflicting admin path (requires course:read:admin permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: includeArchived
+          in: query
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200': { description: Paginated array of AdminCourseDto }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
   /courses/{courseId}:
     get:
-      summary: Get single course
+      summary: Get single active course (returns 404 if archived)
       parameters:
         - name: courseId
           in: path
@@ -120,9 +167,57 @@ paths:
       responses:
         '200': { description: Course details }
         '404': { description: Course not found }
+    put:
+      summary: Update course metadata (requires course:update permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Course updated }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Course not found }
+  /courses/{courseId}/archive:
+    patch:
+      summary: Soft-archive course without mutating child lesson/puzzle archive flags (requires course:archive permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Course archived }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Course not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
+  /courses/{courseId}/restore:
+    patch:
+      summary: Restore soft-archived course (requires course:archive permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Course restored }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Course not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
+
   /lessons:
     get:
-      summary: List lessons (paginated)
+      summary: List active lessons in active courses (paginated; checkpoint answers stripped)
       parameters:
         - name: courseId
           in: query
@@ -139,16 +234,59 @@ paths:
       responses:
         '200': { description: Paginated array of lessons (answers omitted) }
     post:
-      summary: Create a lesson (requires lesson:create permission)
+      summary: Create a lesson with strict nested validation and server-side Counter ID allocation (requires lesson:create; checkpoint answers omitted in response unless caller also holds lesson:read:admin)
       security:
         - BearerAuth: []
       responses:
         '201': { description: Lesson created }
+        '400': { description: Nested schema or URL validation error }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+        '404': { description: Parent course not found }
+        '409': { description: Counter sequence exhaustion or duplicate conflict }
+  /lessons/admin:
+    get:
+      summary: List lessons for Admin Studio including checkpoint answers (requires lesson:read:admin permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: level
+          in: query
+          schema: { type: string, enum: [Beginner, Intermediate, Advanced] }
+        - name: includeArchived
+          in: query
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200': { description: Paginated array of AdminLessonDto }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /lessons/{lessonId}/admin:
+    get:
+      summary: Get single lesson for Admin Studio including checkpoint answers (requires lesson:read:admin permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: AdminLessonDto }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Lesson not found }
   /lessons/{lessonId}:
     get:
-      summary: Get lesson details (checkpoint answers stripped)
+      summary: Get active lesson details (checkpoint answers stripped; 404 if lesson or parent course is archived)
       parameters:
         - name: lessonId
           in: path
@@ -158,9 +296,56 @@ paths:
         '200': { description: Lesson details }
         '400': { description: Invalid lessonId }
         '404': { description: Lesson not found }
+    put:
+      summary: Update lesson content (lessonId and courseId are immutable; requires lesson:update; checkpoint answers omitted unless caller also holds lesson:read:admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Lesson updated }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Lesson not found }
+  /lessons/{lessonId}/archive:
+    patch:
+      summary: Soft-archive lesson (requires lesson:archive; checkpoint answers omitted unless caller also holds lesson:read:admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Lesson archived }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Lesson not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
+  /lessons/{lessonId}/restore:
+    patch:
+      summary: Restore soft-archived lesson (requires lesson:archive; checkpoint answers omitted unless caller also holds lesson:read:admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: lessonId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Lesson restored }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Lesson not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
   /lessons/{lessonId}/checkpoint/verify:
     post:
-      summary: Verify in-video checkpoint answer server-side
+      summary: Verify in-video checkpoint answer server-side (active lessons only)
       security:
         - BearerAuth: []
       parameters:
@@ -183,9 +368,10 @@ paths:
         '400': { description: Validation error }
         '401': { description: Unauthorized }
         '404': { description: Lesson or checkpoint not found }
+
   /puzzles:
     get:
-      summary: List puzzles (answers and explanations omitted, paginated)
+      summary: List active puzzles for active courses/lessons (answers and explanations omitted)
       parameters:
         - name: courseId
           in: query
@@ -201,9 +387,60 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
       responses:
         '200': { description: Paginated array of PuzzleDto }
+    post:
+      summary: Create a puzzle with parent lesson check and server-side Counter ID allocation (requires puzzle:create; answers omitted unless caller also holds puzzle:read:admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '201': { description: Puzzle created }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Parent lesson not found in course }
+        '409': { description: Counter sequence exhaustion or duplicate conflict }
+  /puzzles/admin:
+    get:
+      summary: List puzzles for Admin Studio including answers and explanation (requires puzzle:read:admin permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: lessonId
+          in: query
+          schema: { type: integer }
+        - name: includeArchived
+          in: query
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200': { description: Paginated array of AdminPuzzleDto }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+  /puzzles/{puzzleId}/admin:
+    get:
+      summary: Get single puzzle for Admin Studio including answers and explanation (requires puzzle:read:admin permission)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: puzzleId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: AdminPuzzleDto }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Puzzle not found }
   /puzzles/{puzzleId}:
     get:
-      summary: Get single puzzle (answers and explanation omitted)
+      summary: Get single active puzzle (answers and explanation omitted)
       parameters:
         - name: puzzleId
           in: path
@@ -212,11 +449,66 @@ paths:
       responses:
         '200': { description: PuzzleDto }
         '404': { description: Puzzle not found }
-  /puzzles/submit:
-    post:
-      summary: Canonical server-side puzzle batch grading and atomic XP awarding
+    put:
+      summary: Update puzzle (puzzleId, courseId, and lessonId are immutable; requires puzzle:update; answers omitted unless caller also holds puzzle:read:admin)
       security:
         - BearerAuth: []
+      parameters:
+        - name: puzzleId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Puzzle updated }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Puzzle not found }
+  /puzzles/{puzzleId}/archive:
+    patch:
+      summary: Soft-archive puzzle preserving historical attempts and XP (requires puzzle:archive; answers omitted unless caller also holds puzzle:read:admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: puzzleId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Puzzle archived }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Puzzle not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
+  /puzzles/{puzzleId}/restore:
+    patch:
+      summary: Restore soft-archived puzzle (requires puzzle:archive; answers omitted unless caller also holds puzzle:read:admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: puzzleId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Puzzle restored }
+        '401': { description: Unauthorized }
+        '403': { description: Forbidden }
+        '404': { description: Puzzle not found }
+        '503': { description: Archive mutations temporarily disabled during rolling deployment }
+  /puzzles/submit:
+    post:
+      summary: Canonical server-side puzzle batch grading with two-phase idempotent attempt/XP recovery
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:-]{1,128}$'
+          description: Optional client idempotency key to replay or recover an interrupted submission safely.
       requestBody:
         required: true
         content:
@@ -231,13 +523,16 @@ paths:
                   type: object
                   additionalProperties: { type: string }
       responses:
+        '200': { description: Idempotent replay or recovered pending attempt }
         '201': { description: Attempt graded and recorded }
         '400': { description: Validation error or unexpected body field }
         '401': { description: Unauthorized }
-        '404': { description: No puzzles found }
+        '404': { description: No active puzzles found }
+        '409': { description: Idempotency key reused across different lessons }
+
   /progress:
     get:
-      summary: Get authenticated learner progress and attempt history
+      summary: Get authenticated learner progress and attempt history (resolves archived course/lesson titles)
       security:
         - BearerAuth: []
       parameters:
@@ -250,7 +545,7 @@ paths:
         '403': { description: Forbidden }
   /progress/complete-lesson:
     post:
-      summary: Mark lesson completed atomically (idempotent XP)
+      summary: Mark active lesson completed atomically (idempotent XP)
       security:
         - BearerAuth: []
       requestBody:
@@ -267,4 +562,4 @@ paths:
         '200': { description: Lesson completed }
         '400': { description: Validation error }
         '401': { description: Unauthorized }
-        '404': { description: Lesson not found }
+        '404': { description: Active lesson not found }

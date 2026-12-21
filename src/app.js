@@ -36,10 +36,10 @@ app.use(
       if (!isProduction && origin.startsWith('http://localhost:')) {
         return cb(null, true);
       }
-      return cb(new Error('Not allowed by CORS'));
+      return cb(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key'],
   })
 );
 
@@ -72,6 +72,7 @@ app.get('/api/ready', (req, res) => {
 
 // 7. Core Domain Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/admin/courses', courseRoutes.adminRouter);
 app.use('/api/courses', courseRoutes);
 app.use('/api/lessons', lessonRoutes);
 app.use('/api/puzzles', puzzleRoutes);

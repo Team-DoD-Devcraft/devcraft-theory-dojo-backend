@@ -1,4 +1,5 @@
-const { verifyToken } = require('../utils/jwt');
+const { getEnvConfig } = require('../config/env');
+const { JwksUnavailableError, verifyToken } = require('../utils/jwt');
 
 async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
@@ -10,11 +11,41 @@ async function requireAuth(req, res, next) {
   }
 
   const token = authHeader.slice(7).trim();
-  const decoded = await verifyToken(token);
+  let decoded;
+  try {
+    decoded = await verifyToken(token);
+  } catch (err) {
+    if (err instanceof JwksUnavailableError) {
+      return res.status(503).json({
+        success: false,
+        message: 'Authentication service is temporarily unavailable.',
+      });
+    }
+    throw err;
+  }
   if (!decoded || !decoded.email) {
     return res.status(401).json({
       success: false,
       message: 'Invalid or expired authentication token.',
+    });
+  }
+
+  const { isDeployedEnv } = getEnvConfig();
+  const rawSub = typeof decoded.sub === 'string' ? decoded.sub.trim() : '';
+  const rawLegacyUserId = typeof decoded.userId === 'string' ? decoded.userId.trim() : '';
+
+  if (isDeployedEnv && !rawSub) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid authentication token: immutable subject (sub) claim is required.',
+    });
+  }
+
+  const stableUserId = rawSub || rawLegacyUserId;
+  if (!stableUserId) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid authentication token: missing stable user identifier.',
     });
   }
 
@@ -24,13 +55,22 @@ async function requireAuth(req, res, next) {
     : [];
 
   req.user = {
-    userId: String(decoded.sub || decoded.userId || cleanEmail),
+    userId: stableUserId,
     email: cleanEmail,
     name: decoded.name || 'Learner',
     role: decoded.role || 'learner',
     permissions,
   };
   return next();
+}
+
+function hasPermission(user, ...requiredPermissions) {
+  if (!user) return false;
+  const userPermissions = new Set(user.permissions || []);
+  return (
+    userPermissions.has('*') ||
+    requiredPermissions.every((permission) => userPermissions.has(permission))
+  );
 }
 
 function requirePermission(...requiredPermissions) {
@@ -42,12 +82,7 @@ function requirePermission(...requiredPermissions) {
       });
     }
 
-    const userPermissions = new Set(req.user.permissions || []);
-    const hasAccess =
-      userPermissions.has('*') ||
-      requiredPermissions.every((permission) => userPermissions.has(permission));
-
-    if (!hasAccess) {
+    if (!hasPermission(req.user, ...requiredPermissions)) {
       return res.status(403).json({
         success: false,
         message: `Forbidden: missing required permission (${requiredPermissions.join(', ')})`,
@@ -58,4 +93,16 @@ function requirePermission(...requiredPermissions) {
   };
 }
 
-module.exports = { requireAuth, requirePermission };
+function requireArchivingEnabled(_req, res, next) {
+  const { enableContentArchiving } = getEnvConfig();
+  if (!enableContentArchiving) {
+    return res.status(503).json({
+      success: false,
+      message:
+        'Content archive mutations are temporarily disabled until all archive-unaware reader instances are drained.',
+    });
+  }
+  return next();
+}
+
+module.exports = { requireAuth, requirePermission, hasPermission, requireArchivingEnabled };

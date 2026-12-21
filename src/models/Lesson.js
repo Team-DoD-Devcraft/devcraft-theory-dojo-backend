@@ -1,35 +1,47 @@
 const mongoose = require('mongoose');
 
-const NoteSectionSchema = new mongoose.Schema({
-  sectionId: { type: String, required: true },
-  title: { type: String, required: true },
-  body: { type: String, required: true },
-  label: { type: String, default: '' },
-  code: { type: String, default: '' },
-});
+const NoteSectionSchema = new mongoose.Schema(
+  {
+    sectionId: { type: String, required: true },
+    title: { type: String, required: true },
+    body: { type: String, required: true },
+    label: { type: String, default: '' },
+    code: { type: String, default: '' },
+  },
+  { _id: false }
+);
 
-const ResourceSchema = new mongoose.Schema({
-  resourceId: { type: String, required: true },
-  label: { type: String, required: true },
-  kind: { type: String, enum: ['code', 'transcript'], default: 'code' },
-  url: { type: String, default: '' },
-});
+const ResourceSchema = new mongoose.Schema(
+  {
+    resourceId: { type: String, required: true },
+    label: { type: String, required: true },
+    kind: { type: String, enum: ['code', 'transcript'], default: 'code' },
+    url: { type: String, default: '' },
+  },
+  { _id: false }
+);
 
-const VideoMarkerSchema = new mongoose.Schema({
-  sec: { type: Number, required: true },
-  label: { type: String, required: true },
-  description: { type: String, default: '' },
-  checkpoint: { type: Boolean, default: false },
-});
+const VideoMarkerSchema = new mongoose.Schema(
+  {
+    sec: { type: Number, required: true },
+    label: { type: String, required: true },
+    description: { type: String, default: '' },
+    checkpoint: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
 
-const CheckpointQuestionSchema = new mongoose.Schema({
-  sec: { type: Number, required: true },
-  prompt: { type: String, required: true },
-  label: { type: String, default: '' },
-  code: { type: String, required: true },
-  answers: [{ type: String, required: true }],
-  explanation: { type: String, default: '' },
-});
+const CheckpointQuestionSchema = new mongoose.Schema(
+  {
+    sec: { type: Number, required: true },
+    prompt: { type: String, required: true },
+    label: { type: String, default: '' },
+    code: { type: String, required: true },
+    answers: [{ type: String, required: true }],
+    explanation: { type: String, default: '' },
+  },
+  { _id: false }
+);
 
 const LessonSchema = new mongoose.Schema(
   {
@@ -41,7 +53,7 @@ const LessonSchema = new mongoose.Schema(
     courseId: {
       type: String,
       required: true,
-      ref: 'Course',
+      trim: true,
     },
     title: {
       type: String,
@@ -116,6 +128,14 @@ const LessonSchema = new mongoose.Schema(
       markers: [VideoMarkerSchema],
       checkpoints: [CheckpointQuestionSchema],
     },
+    isArchived: {
+      type: Boolean,
+      default: false,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -123,5 +143,6 @@ const LessonSchema = new mongoose.Schema(
 );
 
 LessonSchema.index({ courseId: 1, order: 1 });
+LessonSchema.index({ courseId: 1, isArchived: 1, order: 1 });
 
 module.exports = mongoose.model('Lesson', LessonSchema);

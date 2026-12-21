@@ -64,6 +64,11 @@ const ProgressSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    rewardGrants: {
+      type: Map,
+      of: String,
+      default: undefined,
+    },
   },
   {
     timestamps: true,
