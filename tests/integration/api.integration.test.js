@@ -3,6 +3,10 @@ const request = require('supertest');
 const dotenv = require('dotenv');
 const mongoose = require('mongoose');
 dotenv.config();
+delete process.env.JWKS_URI;
+delete process.env.JWT_PUBLIC_KEY;
+delete process.env.JWT_ISSUER;
+delete process.env.JWT_AUDIENCE;
 
 const app = require('../../src/app');
 const Progress = require('../../src/models/Progress');
