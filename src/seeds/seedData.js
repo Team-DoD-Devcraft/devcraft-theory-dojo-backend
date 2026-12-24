@@ -1,11 +1,15 @@
+const os = require('os');
 const mongoose = require('mongoose');
 const dotenv = require('dotenv');
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Puzzle = require('../models/Puzzle');
 const { syncCounterFloor } = require('../models/Counter');
+const { invalidateCatalogCache } = require('../utils/catalogCache');
 
-dotenv.config();
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config();
+}
 
 const coursesSeed = [
   {
@@ -56,6 +60,23 @@ const lessonsSeed = [
       { resourceId: 'starter-1', label: 'Starter code', kind: 'code' },
       { resourceId: 'transcript-1', label: 'Lesson transcript', kind: 'transcript' },
     ],
+    transcript: {
+      text: 'Welcome to React! React breaks complex interfaces into small, reusable JavaScript components that describe what the UI should look like for any state.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Welcome to React! Every React interface is built as a tree of small components.',
+        },
+        {
+          sec: 5,
+          text: 'A component is a JavaScript function whose name starts with a capital letter and returns JSX.',
+        },
+        {
+          sec: 10,
+          text: 'Declarative rendering lets React update the DOM efficiently whenever data changes.',
+        },
+      ],
+    },
     video: {
       title: 'Welcome to React',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
@@ -111,6 +132,16 @@ const lessonsSeed = [
       { resourceId: 'starter-2', label: 'Starter code', kind: 'code' },
       { resourceId: 'transcript-2', label: 'Lesson transcript', kind: 'transcript' },
     ],
+    transcript: {
+      text: 'JSX looks like HTML inside JavaScript. Curly braces embed dynamic JS expressions, and HTML attributes like class become camelCase className.',
+      segments: [
+        { sec: 0, text: 'JSX lets you write UI markup directly inside your JavaScript modules.' },
+        {
+          sec: 6,
+          text: 'Use className instead of class because class is a reserved JavaScript keyword.',
+        },
+      ],
+    },
     video: {
       title: 'JSX Rules and Expressions',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
@@ -159,6 +190,16 @@ const lessonsSeed = [
       { resourceId: 'starter-3', label: 'Starter code', kind: 'code' },
       { resourceId: 'transcript-3', label: 'Lesson transcript', kind: 'transcript' },
     ],
+    transcript: {
+      text: 'A React component is a capitalized function that returns JSX. Exporting components allows you to compose pages out of small building blocks.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Always capitalize custom component names so React distinguishes them from HTML elements.',
+        },
+        { sec: 6, text: 'Use return inside your component function to output JSX elements.' },
+      ],
+    },
     video: {
       title: 'Creating Reusable Components',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
@@ -226,6 +267,20 @@ const lessonsSeed = [
       { resourceId: 'starter-4', label: 'Starter code', kind: 'code' },
       { resourceId: 'transcript-4', label: 'Lesson transcript', kind: 'transcript' },
     ],
+    transcript: {
+      text: 'Props flow downward from parent to child components as a read-only object. Passing different props lets one component display different user data.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Parent components pass data down to children through attributes called props.',
+        },
+        { sec: 5, text: 'React bundles those attributes into a single props parameter object.' },
+        {
+          sec: 11,
+          text: 'Treat props as strictly read-only inside the receiving child component.',
+        },
+      ],
+    },
     video: {
       title: 'Passing data with props',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
@@ -283,7 +338,23 @@ const lessonsSeed = [
     ],
     keyTakeaway: 'Never mutate state directly; always call the setter function.',
     learningOutcomes: ['Declare state with useState', 'Attach event handlers in JSX'],
-    resources: [{ resourceId: 'starter-5', label: 'Starter code', kind: 'code' }],
+    resources: [
+      { resourceId: 'starter-5', label: 'Starter code', kind: 'code' },
+      { resourceId: 'transcript-5', label: 'Lesson transcript', kind: 'transcript' },
+    ],
+    transcript: {
+      text: 'Unlike props, component state changes over time. Calling useState returns the current value and an updater function that triggers a re-render.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Use state whenever data in a component changes from clicks, typing, or API responses.',
+        },
+        {
+          sec: 5,
+          text: 'Call useState with an initial value and update state only via its setter function.',
+        },
+      ],
+    },
     video: {
       title: 'State & Event Handlers',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyBlazes.mp4',
@@ -325,7 +396,23 @@ const lessonsSeed = [
     ],
     keyTakeaway: 'Controlled inputs keep form values synced with React state.',
     learningOutcomes: ['Bind input value and onChange', 'Read event.target.value'],
-    resources: [{ resourceId: 'starter-6', label: 'Starter code', kind: 'code' }],
+    resources: [
+      { resourceId: 'starter-6', label: 'Starter code', kind: 'code' },
+      { resourceId: 'transcript-6', label: 'Lesson transcript', kind: 'transcript' },
+    ],
+    transcript: {
+      text: 'In controlled inputs, React state is the single source of truth. Bind value to state and update it inside the onChange handler using e.target.value.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Controlled form inputs synchronize DOM values directly with React component state.',
+        },
+        {
+          sec: 8,
+          text: 'Read event.target.value inside onChange so validation and live filtering stay predictable.',
+        },
+      ],
+    },
     video: {
       title: 'Controlled Form Inputs',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
@@ -357,7 +444,23 @@ const lessonsSeed = [
     ],
     keyTakeaway: 'Keep one single source of truth in the nearest common ancestor.',
     learningOutcomes: ['Lift shared state to a parent component'],
-    resources: [{ resourceId: 'starter-7', label: 'Starter code', kind: 'code' }],
+    resources: [
+      { resourceId: 'starter-7', label: 'Starter code', kind: 'code' },
+      { resourceId: 'transcript-7', label: 'Lesson transcript', kind: 'transcript' },
+    ],
+    transcript: {
+      text: 'When two sibling components need to stay in sync, lift their shared state up to the closest common parent component and pass callbacks down as props.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Duplicating state across sibling components quickly causes out-of-sync bugs.',
+        },
+        {
+          sec: 8,
+          text: 'Move shared state to the parent component and pass setter callbacks down via props.',
+        },
+      ],
+    },
     video: {
       title: 'Single Source of Truth',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
@@ -388,7 +491,23 @@ const lessonsSeed = [
     ],
     keyTakeaway: 'React renders conditionally using plain JavaScript expressions.',
     learningOutcomes: ['Render JSX conditionally with ternary and && operators'],
-    resources: [{ resourceId: 'starter-8', label: 'Starter code', kind: 'code' }],
+    resources: [
+      { resourceId: 'starter-8', label: 'Starter code', kind: 'code' },
+      { resourceId: 'transcript-8', label: 'Lesson transcript', kind: 'transcript' },
+    ],
+    transcript: {
+      text: 'React conditional rendering uses standard JavaScript expressions: ternary operators (? :) for either-or branches and && when rendering an optional element.',
+      segments: [
+        {
+          sec: 0,
+          text: 'Inside JSX curly braces, ternary expressions cleanly switch between loading and ready states.',
+        },
+        {
+          sec: 10,
+          text: 'Be careful with falsy numbers like 0 when using && — prefer explicit booleans.',
+        },
+      ],
+    },
     video: {
       title: 'Conditional JSX Patterns',
       url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
@@ -616,6 +735,7 @@ async function upsertStarterCurriculum() {
       },
     }))
   );
+  invalidateCatalogCache();
 
   await Puzzle.bulkWrite(
     puzzlesSeed.map((p) => ({
@@ -685,7 +805,7 @@ const seedDB = async () => {
 
   try {
     console.log('[Seed] Connecting to MongoDB...');
-    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000, runtimeAdapters: { os } });
     console.log(`[Seed] Connected to database: ${mongoose.connection.name}`);
 
     const { maxLessonFloor, maxPuzzleFloor } = await upsertStarterCurriculum();

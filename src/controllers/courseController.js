@@ -1,6 +1,8 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const { markArchiveFeatureActive } = require('../models/Counter');
+const { asLean } = require('../utils/queryHelpers');
+const { getOrSetCatalogCache, invalidateCatalogCache } = require('../utils/catalogCache');
 const {
   parsePagination,
   formatPaginatedResponse,
@@ -18,6 +20,7 @@ async function getActiveLessonCountsByCourseIds(courseIds) {
       $match: {
         courseId: { $in: courseIds },
         isArchived: { $ne: true },
+        status: { $ne: 'draft' },
       },
     },
     {
@@ -35,6 +38,7 @@ async function countActiveLessonsForCourse(courseId) {
   return Lesson.countDocuments({
     courseId,
     isArchived: { $ne: true },
+    status: { $ne: 'draft' },
   });
 }
 
@@ -51,33 +55,41 @@ async function safeCountActiveLessonsPostCommit(courseId, fallback = 0) {
 exports.getAllCourses = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query);
-    const filter = { isArchived: { $ne: true } };
+    const cacheKey = `courses:list:${page}:${limit}`;
+    const payload = await getOrSetCatalogCache(cacheKey, async () => {
+      const filter = { isArchived: { $ne: true }, status: { $ne: 'draft' } };
 
-    const [courses, total] = await Promise.all([
-      Course.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit),
-      Course.countDocuments(filter),
-    ]);
+      const [courses, total] = await Promise.all([
+        asLean(Course.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit)),
+        Course.countDocuments(filter),
+      ]);
 
-    const lessonCounts = await getActiveLessonCountsByCourseIds(courses.map((c) => c.courseId));
-    const data = courses.map((course) =>
-      toCourseDto(course, lessonCounts.get(course.courseId) ?? 0)
-    );
+      const lessonCounts = await getActiveLessonCountsByCourseIds(courses.map((c) => c.courseId));
+      const data = courses.map((course) =>
+        toCourseDto(course, lessonCounts.get(course.courseId) ?? 0)
+      );
 
-    return res.status(200).json(formatPaginatedResponse(data, page, limit, total));
+      return formatPaginatedResponse(data, page, limit, total);
+    });
+
+    return res.status(200).json(payload);
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Get all courses for Admin Studio (including archived when requested)
-// @route   GET /api/admin/courses?includeArchived=false&page=1&limit=50
+// @desc    Get all courses for Admin Studio (including archived/draft when requested)
+// @route   GET /api/admin/courses?includeArchived=false&status=draft&page=1&limit=50
 exports.getAdminCourses = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query);
     const filter = req.query.includeArchived ? {} : { isArchived: { $ne: true } };
+    if (req.query.status) {
+      filter.status = req.query.status;
+    }
 
     const [courses, total] = await Promise.all([
-      Course.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit),
+      asLean(Course.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit)),
       Course.countDocuments(filter),
     ]);
 
@@ -96,16 +108,27 @@ exports.getAdminCourses = async (req, res, next) => {
 // @route   GET /api/courses/:courseId
 exports.getCourseById = async (req, res, next) => {
   try {
-    const course = await Course.findOne({
-      courseId: req.params.courseId,
-      isArchived: { $ne: true },
+    const courseId = req.params.courseId;
+    const dto = await getOrSetCatalogCache(`course:${courseId}`, async () => {
+      const [course, activeTotalLessons] = await Promise.all([
+        asLean(
+          Course.findOne({
+            courseId,
+            isArchived: { $ne: true },
+            status: { $ne: 'draft' },
+          })
+        ),
+        countActiveLessonsForCourse(courseId),
+      ]);
+      if (!course) return null;
+      return toCourseDto(course, activeTotalLessons);
     });
-    if (!course) {
+
+    if (!dto) {
       return res.status(404).json({ success: false, message: 'Course not found' });
     }
 
-    const activeTotalLessons = await countActiveLessonsForCourse(course.courseId);
-    return res.status(200).json({ success: true, data: toCourseDto(course, activeTotalLessons) });
+    return res.status(200).json({ success: true, data: dto });
   } catch (error) {
     return next(error);
   }
@@ -116,6 +139,7 @@ exports.getCourseById = async (req, res, next) => {
 exports.createCourse = async (req, res, next) => {
   try {
     const course = await Course.create(req.body);
+    invalidateCatalogCache();
     const activeTotalLessons = await safeCountActiveLessonsPostCommit(course.courseId, 0);
     return res
       .status(201)
@@ -137,6 +161,7 @@ exports.updateCourse = async (req, res, next) => {
     if (!course) {
       return res.status(404).json({ success: false, message: 'Course not found' });
     }
+    invalidateCatalogCache();
 
     const activeTotalLessons = await safeCountActiveLessonsPostCommit(
       course.courseId,
@@ -166,6 +191,7 @@ exports.archiveCourse = async (req, res, next) => {
       course.archivedAt = new Date();
       await course.save();
     }
+    invalidateCatalogCache();
 
     const activeTotalLessons = await safeCountActiveLessonsPostCommit(
       course.courseId,
@@ -193,6 +219,7 @@ exports.restoreCourse = async (req, res, next) => {
       course.archivedAt = null;
       await course.save();
     }
+    invalidateCatalogCache();
 
     const activeTotalLessons = await safeCountActiveLessonsPostCommit(
       course.courseId,

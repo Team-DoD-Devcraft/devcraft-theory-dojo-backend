@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const { getEnvConfig } = require('./env');
 
 async function connectDB() {
-  const { mongoUri, isProduction } = getEnvConfig();
+  const { mongoUri, isProduction, dbMaxPoolSize } = getEnvConfig();
   if (!mongoUri) {
     if (isProduction) {
       throw new Error('Cannot connect to MongoDB: MONGO_URI is missing.');
@@ -14,7 +14,8 @@ async function connectDB() {
 
   try {
     const conn = await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 15000,
+      maxPoolSize: dbMaxPoolSize,
       runtimeAdapters: { os },
     });
     console.log(`[Database] MongoDB Connected: ${conn.connection.host}/${conn.connection.name}`);
@@ -25,6 +26,14 @@ async function connectDB() {
       throw error;
     }
     console.warn('[Database Warning] Verify Atlas Network Access and MONGO_URI in .env.');
+    if (process.env.NODE_ENV !== 'test') {
+      setTimeout(() => {
+        if (mongoose.connection.readyState === 0) {
+          console.log('[Database] Retrying MongoDB connection...');
+          void connectDB();
+        }
+      }, 5000).unref();
+    }
     return null;
   }
 }

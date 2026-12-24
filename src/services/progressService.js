@@ -1,6 +1,8 @@
 const Progress = require('../models/Progress');
 const Lesson = require('../models/Lesson');
 const PuzzleAttempt = require('../models/PuzzleAttempt');
+const { getDefaultCourseId } = require('../config/env');
+const { asLean } = require('../utils/queryHelpers');
 
 // Timezone policy: all streakDays and weeklyActivity calculations use UTC calendar dates.
 const DAY_INDEX_MAP = [6, 0, 1, 2, 3, 4, 5]; // Map UTC getUTCDay() (0=Sun..6=Sat) to M..S (0..6)
@@ -78,7 +80,7 @@ function computeTargetActiveLessonIndex(allLessonsSorted, activeLessonsSorted, p
   return activeLessonsSorted.length - 1;
 }
 
-async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
+async function getOrCreateProgress(user, courseId = getDefaultCourseId()) {
   const userId = String(user?.userId || '').trim();
   if (!userId) {
     const err = new Error('Authenticated immutable userId is required.');
@@ -99,12 +101,15 @@ async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
     return existing;
   }
 
-  const firstActiveLesson = await Lesson.findOne({
-    courseId,
-    isArchived: { $ne: true },
-  })
-    .sort({ order: 1, lessonId: 1 })
-    .select('lessonId');
+  const firstActiveLesson = await asLean(
+    Lesson.findOne({
+      courseId,
+      isArchived: { $ne: true },
+      status: { $ne: 'draft' },
+    })
+      .sort({ order: 1, lessonId: 1 })
+      .select('lessonId')
+  );
   const initialLessonId = firstActiveLesson?.lessonId || 1;
 
   // Security: never auto-adopt legacy Progress records by unverified email equality.
@@ -135,27 +140,35 @@ async function getOrCreateProgress(user, courseId = 'react-fundamentals') {
   }
 }
 
-async function reconcileCurrentLessonByCurriculumOrder(userId, courseId) {
-  const allLessons = await Lesson.find({ courseId })
-    .sort({ order: 1, lessonId: 1 })
-    .select('lessonId order isArchived');
+async function reconcileCurrentLessonByCurriculumOrder(
+  userId,
+  courseId,
+  { preloadedProgress = null, preloadedLessons = null } = {}
+) {
+  const allLessons = Array.isArray(preloadedLessons)
+    ? preloadedLessons
+    : await asLean(
+        Lesson.find({ courseId })
+          .sort({ order: 1, lessonId: 1 })
+          .select('lessonId order isArchived status')
+      );
 
   if (!Array.isArray(allLessons) || allLessons.length === 0) {
-    return Progress.findOne({ userId, courseId });
+    return preloadedProgress || Progress.findOne({ userId, courseId });
   }
 
-  const activeLessons = allLessons.filter((l) => !l.isArchived);
+  const activeLessons = allLessons.filter((l) => !l.isArchived && l.status !== 'draft');
   if (activeLessons.length === 0) {
-    return Progress.findOne({ userId, courseId });
+    return preloadedProgress || Progress.findOne({ userId, courseId });
   }
 
-  const progress = await Progress.findOne({ userId, courseId });
-  if (!progress) {
+  const initialProgress = preloadedProgress || (await Progress.findOne({ userId, courseId }));
+  if (!initialProgress) {
     return null;
   }
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const progress = await Progress.findOne({ userId, courseId });
+    const progress = attempt === 0 ? initialProgress : await Progress.findOne({ userId, courseId });
     if (!progress) {
       return null;
     }
@@ -254,7 +267,7 @@ async function recordDailyActivityAtomically(userId, courseId, activityTimestamp
 
 async function awardBatchProgressAtomically({
   user,
-  courseId = 'react-fundamentals',
+  courseId = getDefaultCourseId(),
   lessonId,
   solvedRewards = [],
   lessonCompleted = false,
@@ -297,7 +310,7 @@ async function awardBatchProgressAtomically({
   return { progress: freshProgress, xpAwarded };
 }
 
-async function completeLessonAtomically({ user, courseId = 'react-fundamentals', lessonId }) {
+async function completeLessonAtomically({ user, courseId = getDefaultCourseId(), lessonId }) {
   const base = await getOrCreateProgress(user, courseId);
   const userId = base.userId;
   let xpAwarded = 0;
@@ -352,7 +365,7 @@ async function claimOrVerifyProgressReward({
 }
 
 async function finalizePendingAttemptAtomically(user, attemptDoc) {
-  const courseId = attemptDoc?.courseId || 'react-fundamentals';
+  const courseId = attemptDoc?.courseId || getDefaultCourseId();
   const baseProgress = await getOrCreateProgress(user, courseId);
   if (!attemptDoc || attemptDoc.status === 'completed') {
     return { attemptDoc, progress: baseProgress };

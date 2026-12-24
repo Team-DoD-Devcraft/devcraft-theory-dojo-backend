@@ -1,5 +1,5 @@
 const { z } = require('zod');
-const { getEnvConfig } = require('../config/env');
+const { getEnvConfig, getDefaultCourseId } = require('../config/env');
 
 const UNSAFE_MARKUP_REGEX =
   /<\s*\/?\s*(?:iframe|script|object|embed)\b|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i;
@@ -144,6 +144,7 @@ const nonNegativeNumber = z
 
 const levelEnum = z.enum(['Beginner', 'Intermediate', 'Advanced']);
 const toneEnum = z.enum(['primary', 'tip', 'violet', 'success']);
+const statusEnum = z.enum(['draft', 'published']);
 const videoProviderEnum = z.enum(['cloudinary', 's3', 'youtube', 'vimeo', 'cdn']);
 
 const newCourseSlugSchema = z
@@ -220,8 +221,22 @@ const resourceSchema = z
         'resourceId may only contain letters, numbers, hyphens, and underscores'
       ),
     label: safeText(1, 160, 'Resource label'),
-    kind: z.enum(['code', 'transcript']).optional().default('code'),
+    kind: z.enum(['code', 'transcript', 'pdf', 'link']).optional().default('code'),
     url: resourceUrlSchema.optional().default(''),
+  })
+  .strict();
+
+const transcriptSegmentSchema = z
+  .object({
+    sec: nonNegativeNumber,
+    text: safeText(1, 1000, 'Transcript segment text'),
+  })
+  .strict();
+
+const transcriptSchema = z
+  .object({
+    text: safeText(0, 40000, 'Transcript text').optional().default(''),
+    segments: z.array(transcriptSegmentSchema).max(500).optional().default([]),
   })
   .strict();
 
@@ -398,11 +413,19 @@ const schemas = {
 
   adminCoursesQuery: z.object({
     includeArchived: includeArchivedField,
+    status: statusEnum.optional(),
     ...paginationFields,
   }),
 
   courseIdParam: z.object({
     courseId: courseIdLookupSchema,
+  }),
+
+  attemptIdParam: z.object({
+    attemptId: z
+      .string({ required_error: 'attemptId is required' })
+      .trim()
+      .regex(/^[a-fA-F0-9]{24}$/, 'Invalid attemptId format'),
   }),
 
   createCourseBody: z
@@ -414,6 +437,7 @@ const schemas = {
       totalLessons: z.number().int().min(0).optional(),
       category: safeText(1, 80, 'Course category').optional(),
       icon: safeText(1, 60, 'Course icon').optional(),
+      status: statusEnum.optional(),
     })
     .strict(),
 
@@ -424,6 +448,7 @@ const schemas = {
       level: levelEnum.optional(),
       category: safeText(1, 80, 'Course category').optional(),
       icon: safeText(1, 60, 'Course icon').optional(),
+      status: statusEnum.optional(),
     })
     .strict()
     .refine((obj) => Object.keys(obj).length > 0, {
@@ -436,13 +461,17 @@ const schemas = {
 
   lessonsQuery: z.object({
     courseId: courseIdLookupSchema.optional(),
+    moduleId: z.string().trim().max(80).optional(),
     level: levelEnum.optional(),
+    view: z.enum(['full', 'summary']).optional().default('full'),
     ...paginationFields,
   }),
 
   adminLessonsQuery: z.object({
     courseId: courseIdLookupSchema.optional(),
+    moduleId: z.string().trim().max(80).optional(),
     level: levelEnum.optional(),
+    status: statusEnum.optional(),
     includeArchived: includeArchivedField,
     ...paginationFields,
   }),
@@ -467,8 +496,12 @@ const schemas = {
       level: levelEnum.optional(),
       minutes: positiveInt,
       order: positiveInt,
+      moduleId: z.string().trim().max(80).optional(),
+      moduleTitle: safeText(0, 160, 'Module title').optional(),
+      moduleOrder: positiveInt.optional(),
       glyph: safeText(1, 16, 'Lesson glyph').optional(),
       tone: toneEnum.optional(),
+      status: statusEnum.optional(),
       sections: z.array(noteSectionSchema).max(50).optional(),
       keyTakeaway: safeText(0, 500, 'Key takeaway').optional(),
       learningOutcomes: z
@@ -476,6 +509,7 @@ const schemas = {
         .max(20)
         .optional(),
       resources: z.array(resourceSchema).max(20).optional(),
+      transcript: transcriptSchema.optional(),
       video: videoSchema.optional(),
     })
     .strict(),
@@ -486,8 +520,12 @@ const schemas = {
       level: levelEnum.optional(),
       minutes: positiveInt.optional(),
       order: positiveInt.optional(),
+      moduleId: z.string().trim().max(80).optional(),
+      moduleTitle: safeText(0, 160, 'Module title').optional(),
+      moduleOrder: positiveInt.optional(),
       glyph: safeText(1, 16, 'Lesson glyph').optional(),
       tone: toneEnum.optional(),
+      status: statusEnum.optional(),
       sections: z.array(noteSectionSchema).max(50).optional(),
       keyTakeaway: safeText(0, 500, 'Key takeaway').optional(),
       learningOutcomes: z
@@ -495,6 +533,7 @@ const schemas = {
         .max(20)
         .optional(),
       resources: z.array(resourceSchema).max(20).optional(),
+      transcript: transcriptSchema.optional(),
       video: updateVideoSchema.optional(),
     })
     .strict()
@@ -564,7 +603,7 @@ const schemas = {
   submitPuzzleBatchBody: z
     .object({
       lessonId: positiveInt,
-      courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
+      courseId: courseIdLookupSchema.optional().default(getDefaultCourseId),
       answers: z
         .record(z.string(), z.string())
         .refine(
@@ -576,7 +615,7 @@ const schemas = {
     .strict(),
 
   progressQuery: z.object({
-    courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
+    courseId: courseIdLookupSchema.optional().default(getDefaultCourseId),
     userId: z.string().trim().max(160).optional(),
     userEmail: z.string().trim().max(160).optional(),
   }),
@@ -584,7 +623,7 @@ const schemas = {
   completeLessonBody: z
     .object({
       lessonId: positiveInt,
-      courseId: courseIdLookupSchema.optional().default('react-fundamentals'),
+      courseId: courseIdLookupSchema.optional().default(getDefaultCourseId),
     })
     .strict(),
 };

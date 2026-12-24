@@ -21,6 +21,19 @@ function parsePort(rawPort, fallback = 5001) {
   return parsed;
 }
 
+function parsePoolSize(rawPoolSize, fallback = 10) {
+  if (rawPoolSize === undefined || rawPoolSize === '') return fallback;
+  const parsed = Number(rawPoolSize);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+    throw new Error(`Invalid DB_MAX_POOL_SIZE configuration: "${rawPoolSize}"`);
+  }
+  return parsed;
+}
+
+function getDefaultCourseId() {
+  return (process.env.DEFAULT_COURSE_ID || 'react-fundamentals').trim();
+}
+
 function parseAllowedVideoHosts(rawHosts) {
   const extra = (rawHosts || '')
     .split(',')
@@ -48,6 +61,8 @@ function getEnvConfig() {
   const enableDevSession = isDevOrTest && process.env.ENABLE_DEV_SESSION !== 'false';
   const enableContentArchiving = process.env.ENABLE_CONTENT_ARCHIVING !== 'false';
   const allowedVideoHosts = parseAllowedVideoHosts(process.env.ALLOWED_VIDEO_HOSTS);
+  const defaultCourseId = getDefaultCourseId();
+  const dbMaxPoolSize = parsePoolSize(process.env.DB_MAX_POOL_SIZE, 10);
 
   return {
     nodeEnv,
@@ -66,6 +81,8 @@ function getEnvConfig() {
     enableDevSession,
     enableContentArchiving,
     allowedVideoHosts,
+    defaultCourseId,
+    dbMaxPoolSize,
   };
 }
 
@@ -98,4 +115,4 @@ function validateEnv() {
   return config;
 }
 
-module.exports = { DEFAULT_VIDEO_HOSTS, getEnvConfig, validateEnv };
+module.exports = { DEFAULT_VIDEO_HOSTS, getDefaultCourseId, getEnvConfig, validateEnv };

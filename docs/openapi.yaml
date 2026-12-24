@@ -35,6 +35,62 @@ components:
         totalLessons: { type: integer }
         category: { type: string }
         icon: { type: string }
+        status: { type: string, enum: [draft, published] }
+    LessonSummaryDto:
+      type: object
+      properties:
+        lessonId: { type: integer }
+        courseId: { type: string }
+        moduleId: { type: string, nullable: true }
+        moduleTitle: { type: string, nullable: true }
+        moduleOrder: { type: integer, nullable: true }
+        title: { type: string }
+        level: { type: string, enum: [Beginner, Intermediate, Advanced] }
+        minutes: { type: integer }
+        order: { type: integer }
+        glyph: { type: string }
+        tone: { type: string }
+        status: { type: string, enum: [draft, published] }
+    TranscriptDto:
+      type: object
+      properties:
+        text: { type: string }
+        segments:
+          type: array
+          items:
+            type: object
+            properties:
+              sec: { type: number }
+              text: { type: string }
+    AttemptReviewDto:
+      type: object
+      properties:
+        attemptId: { type: string }
+        courseId: { type: string }
+        courseTitle: { type: string }
+        lessonId: { type: integer }
+        lessonTitle: { type: string }
+        attempt: { type: integer }
+        score: { type: integer }
+        total: { type: integer }
+        passed: { type: boolean }
+        xpAwarded: { type: integer }
+        missedTopics:
+          type: array
+          items: { type: string }
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              puzzleId: { type: integer }
+              topic: { type: string }
+              userAnswer: { type: string }
+              correctAnswer: { type: string }
+              explanation: { type: string }
+              isCorrect: { type: boolean }
+        archived: { type: boolean }
+        createdAt: { type: string, format: date-time }
     AdminCourseDto:
       allOf:
         - $ref: '#/components/schemas/CourseDto'
@@ -146,6 +202,9 @@ paths:
         - name: includeArchived
           in: query
           schema: { type: string, enum: ['true', 'false'], default: 'false' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, published] }
         - name: page
           in: query
           schema: { type: integer, default: 1 }
@@ -217,14 +276,20 @@ paths:
 
   /lessons:
     get:
-      summary: List active lessons in active courses (paginated; checkpoint answers stripped)
+      summary: List published, active lessons in active courses (paginated; checkpoint answers stripped; supports view=summary)
       parameters:
         - name: courseId
+          in: query
+          schema: { type: string }
+        - name: moduleId
           in: query
           schema: { type: string }
         - name: level
           in: query
           schema: { type: string, enum: [Beginner, Intermediate, Advanced] }
+        - name: view
+          in: query
+          schema: { type: string, enum: [full, summary], default: full }
         - name: page
           in: query
           schema: { type: integer, default: 1 }
@@ -232,7 +297,7 @@ paths:
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
       responses:
-        '200': { description: Paginated array of lessons (answers omitted) }
+        '200': { description: Paginated array of lessons or LessonSummaryDto (answers omitted) }
     post:
       summary: Create a lesson with strict nested validation and server-side Counter ID allocation (requires lesson:create; checkpoint answers omitted in response unless caller also holds lesson:read:admin)
       security:
@@ -259,6 +324,9 @@ paths:
         - name: includeArchived
           in: query
           schema: { type: string, enum: ['true', 'false'], default: 'false' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, published] }
         - name: page
           in: query
           schema: { type: integer, default: 1 }
@@ -532,17 +600,34 @@ paths:
 
   /progress:
     get:
-      summary: Get authenticated learner progress and attempt history (resolves archived course/lesson titles)
+      summary: Get authenticated learner progress merging completedLessons and PuzzleAttempt history without duplicates (preserves archived metadata)
       security:
         - BearerAuth: []
       parameters:
         - name: courseId
           in: query
-          schema: { type: string, default: react-fundamentals }
+          schema: { type: string }
       responses:
-        '200': { description: Learner progress summary and attempts }
+        '200': { description: Unified learner progress summary, merged lesson completion records, and attempts with attemptId, passed, xpAwarded, missedTopics, and archived flags }
         '401': { description: Unauthorized }
         '403': { description: Forbidden }
+  /progress/attempts/{attemptId}:
+    get:
+      summary: Get owner-checked historical puzzle attempt answer review
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detailed historical attempt review (AttemptReviewDto)
+        '400': { description: Invalid attemptId format }
+        '401': { description: Unauthorized }
+        '403': { description: Attempt belongs to another learner }
+        '404': { description: Attempt not found }
   /progress/complete-lesson:
     post:
       summary: Mark active lesson completed atomically (idempotent XP)

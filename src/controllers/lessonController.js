@@ -3,13 +3,19 @@ const Lesson = require('../models/Lesson');
 const { allocateNextId, markArchiveFeatureActive } = require('../models/Counter');
 const { videoSchema } = require('../middleware/validate');
 const { isAnswerMatch } = require('../services/gradingService');
+const { asLean } = require('../utils/queryHelpers');
+const { getOrSetCatalogCache, invalidateCatalogCache } = require('../utils/catalogCache');
 const {
   parsePagination,
   formatPaginatedResponse,
+  toLessonSummaryDto,
   toLessonDto,
   toAdminLessonDto,
   toLessonMutationDto,
 } = require('../utils/dtos');
+
+const LESSON_SUMMARY_PROJECTION =
+  'lessonId courseId moduleId moduleTitle moduleOrder title level minutes order glyph tone status';
 
 function normalizeLessonPayload(rawPayload) {
   const payload = { ...rawPayload };
@@ -42,62 +48,90 @@ async function isActiveCourse(courseId) {
   const exists = await Course.exists({
     courseId,
     isArchived: { $ne: true },
+    status: { $ne: 'draft' },
   });
   return Boolean(exists);
 }
 
-// @desc    Get active lessons for active courses (optionally filtered by courseId & level)
-// @route   GET /api/lessons?courseId=react-fundamentals&level=Beginner&page=1&limit=50
+// @desc    Get active published lessons for active courses (supports lightweight ?view=summary)
+// @route   GET /api/lessons?courseId=react-fundamentals&moduleId=...&level=Beginner&view=summary&page=1&limit=50
 exports.getLessons = async (req, res, next) => {
   try {
-    const { courseId, level } = req.query;
+    const { courseId, moduleId, level, view } = req.query;
     const { page, limit, skip } = parsePagination(req.query);
+    const isSummary = view === 'summary';
+    const cacheKey = `lessons:${courseId || 'all'}:${moduleId || 'all'}:${level || 'all'}:${isSummary ? 'summary' : 'full'}:${page}:${limit}`;
 
-    const filter = { isArchived: { $ne: true } };
+    const payload = await getOrSetCatalogCache(cacheKey, async () => {
+      const filter = { isArchived: { $ne: true }, status: { $ne: 'draft' } };
+      if (level) filter.level = level;
+      if (moduleId) filter.moduleId = moduleId;
 
-    if (courseId) {
-      if (!(await isActiveCourse(courseId))) {
-        return res.status(200).json(formatPaginatedResponse([], page, limit, 0));
+      let lessons;
+      let total;
+
+      if (courseId) {
+        filter.courseId = courseId;
+        let query = Lesson.find(filter).sort({ order: 1, lessonId: 1 }).skip(skip).limit(limit);
+        if (isSummary) {
+          query = query.select(LESSON_SUMMARY_PROJECTION);
+        }
+        const [courseActive, rows, count] = await Promise.all([
+          isActiveCourse(courseId),
+          asLean(query),
+          Lesson.countDocuments(filter),
+        ]);
+        if (!courseActive) {
+          return formatPaginatedResponse([], page, limit, 0);
+        }
+        lessons = rows;
+        total = count;
+      } else {
+        const activeCourses = await asLean(
+          Course.find({ isArchived: { $ne: true }, status: { $ne: 'draft' } }).select('courseId')
+        );
+        const activeCourseIds = activeCourses.map((c) => c.courseId);
+        if (activeCourseIds.length === 0) {
+          return formatPaginatedResponse([], page, limit, 0);
+        }
+        filter.courseId = { $in: activeCourseIds };
+        let query = Lesson.find(filter).sort({ order: 1, lessonId: 1 }).skip(skip).limit(limit);
+        if (isSummary) {
+          query = query.select(LESSON_SUMMARY_PROJECTION);
+        }
+        [lessons, total] = await Promise.all([asLean(query), Lesson.countDocuments(filter)]);
       }
-      filter.courseId = courseId;
-    } else {
-      const activeCourses = await Course.find({ isArchived: { $ne: true } }).select('courseId');
-      const activeCourseIds = activeCourses.map((c) => c.courseId);
-      if (activeCourseIds.length === 0) {
-        return res.status(200).json(formatPaginatedResponse([], page, limit, 0));
-      }
-      filter.courseId = { $in: activeCourseIds };
-    }
 
-    if (level) {
-      filter.level = level;
-    }
+      const data = isSummary
+        ? lessons.map(toLessonSummaryDto)
+        : lessons.map((doc) => toLessonDto(doc, undefined));
 
-    const [lessons, total] = await Promise.all([
-      Lesson.find(filter).sort({ order: 1, lessonId: 1 }).skip(skip).limit(limit),
-      Lesson.countDocuments(filter),
-    ]);
-    const data = lessons.map((doc) => toLessonDto(doc, undefined));
+      return formatPaginatedResponse(data, page, limit, total);
+    });
 
-    return res.status(200).json(formatPaginatedResponse(data, page, limit, total));
+    return res.status(200).json(payload);
   } catch (error) {
     return next(error);
   }
 };
 
-// @desc    Get lessons for Admin Studio (includes checkpoint answers and archive metadata)
-// @route   GET /api/lessons/admin?courseId=...&includeArchived=false&page=1&limit=50
+// @desc    Get lessons for Admin Studio (includes checkpoint answers, draft & archive metadata)
+// @route   GET /api/lessons/admin?courseId=...&moduleId=...&status=...&includeArchived=false&page=1&limit=50
 exports.getAdminLessons = async (req, res, next) => {
   try {
-    const { courseId, level, includeArchived } = req.query;
+    const { courseId, moduleId, level, status, includeArchived } = req.query;
     const { page, limit, skip } = parsePagination(req.query);
 
     const filter = includeArchived ? {} : { isArchived: { $ne: true } };
     if (courseId) filter.courseId = courseId;
+    if (moduleId) filter.moduleId = moduleId;
     if (level) filter.level = level;
+    if (status) filter.status = status;
 
     const [lessons, total] = await Promise.all([
-      Lesson.find(filter).sort({ courseId: 1, order: 1, lessonId: 1 }).skip(skip).limit(limit),
+      asLean(
+        Lesson.find(filter).sort({ courseId: 1, order: 1, lessonId: 1 }).skip(skip).limit(limit)
+      ),
       Lesson.countDocuments(filter),
     ]);
     const data = lessons.map(toAdminLessonDto);
@@ -108,33 +142,54 @@ exports.getAdminLessons = async (req, res, next) => {
   }
 };
 
-// @desc    Get single active lesson by numeric lessonId (answers stripped via DTO)
+// @desc    Get single active published lesson by numeric lessonId (answers stripped via DTO)
 // @route   GET /api/lessons/:lessonId
 exports.getLessonById = async (req, res, next) => {
   try {
     const lessonId = Number(req.params.lessonId);
-    const lessonDoc = await Lesson.findOne({
-      lessonId,
-      isArchived: { $ne: true },
+    const dto = await getOrSetCatalogCache(`lesson:${lessonId}`, async () => {
+      const lessonDoc = await asLean(
+        Lesson.findOne({
+          lessonId,
+          isArchived: { $ne: true },
+          status: { $ne: 'draft' },
+        })
+      );
+      if (!lessonDoc) {
+        return null;
+      }
+
+      const [courseActive, nextDoc] = await Promise.all([
+        isActiveCourse(lessonDoc.courseId),
+        asLean(
+          Lesson.findOne({
+            courseId: lessonDoc.courseId,
+            isArchived: { $ne: true },
+            status: { $ne: 'draft' },
+            $or: [
+              { order: { $gt: lessonDoc.order } },
+              { order: lessonDoc.order, lessonId: { $gt: lessonDoc.lessonId } },
+            ],
+          })
+            .sort({ order: 1, lessonId: 1 })
+            .select('lessonId title minutes order')
+        ),
+      ]);
+
+      if (!courseActive) {
+        return null;
+      }
+
+      return toLessonDto(lessonDoc, nextDoc || null);
     });
-    if (!lessonDoc || !(await isActiveCourse(lessonDoc.courseId))) {
+
+    if (!dto) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
 
-    const nextDoc = await Lesson.findOne({
-      courseId: lessonDoc.courseId,
-      isArchived: { $ne: true },
-      $or: [
-        { order: { $gt: lessonDoc.order } },
-        { order: lessonDoc.order, lessonId: { $gt: lessonDoc.lessonId } },
-      ],
-    })
-      .sort({ order: 1, lessonId: 1 })
-      .select('lessonId title minutes order');
-
     return res.status(200).json({
       success: true,
-      data: toLessonDto(lessonDoc, nextDoc || null),
+      data: dto,
     });
   } catch (error) {
     return next(error);
@@ -167,10 +222,13 @@ exports.verifyCheckpoint = async (req, res, next) => {
     const lessonId = Number(req.params.lessonId);
     const { sec, answer } = req.body;
 
-    const lesson = await Lesson.findOne({
-      lessonId,
-      isArchived: { $ne: true },
-    });
+    const lesson = await asLean(
+      Lesson.findOne({
+        lessonId,
+        isArchived: { $ne: true },
+        status: { $ne: 'draft' },
+      })
+    );
     if (!lesson || !(await isActiveCourse(lesson.courseId))) {
       return res.status(404).json({ success: false, message: 'Lesson not found' });
     }
@@ -216,6 +274,7 @@ exports.createLesson = async (req, res, next) => {
     payload.lessonId = await allocateNextId('lessonId', highestLesson?.lessonId || 0);
 
     const lesson = await Lesson.create(payload);
+    invalidateCatalogCache();
 
     return res.status(201).json({
       success: true,
@@ -328,7 +387,7 @@ exports.updateLesson = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      data: toLessonMutationDto(updated, req.user),
+      data: toLessonMutationDto((invalidateCatalogCache(), updated), req.user),
     });
   } catch (error) {
     return next(error);
@@ -352,6 +411,7 @@ exports.archiveLesson = async (req, res, next) => {
       lesson.archivedAt = new Date();
       await lesson.save();
     }
+    invalidateCatalogCache();
 
     return res.status(200).json({
       success: true,
@@ -377,6 +437,7 @@ exports.restoreLesson = async (req, res, next) => {
       lesson.archivedAt = null;
       await lesson.save();
     }
+    invalidateCatalogCache();
 
     return res.status(200).json({
       success: true,
