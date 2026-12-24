@@ -15,8 +15,16 @@ const ResourceSchema = new mongoose.Schema(
   {
     resourceId: { type: String, required: true },
     label: { type: String, required: true },
-    kind: { type: String, enum: ['code', 'transcript'], default: 'code' },
+    kind: { type: String, enum: ['code', 'transcript', 'pdf', 'link'], default: 'code' },
     url: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
+const TranscriptSegmentSchema = new mongoose.Schema(
+  {
+    sec: { type: Number, required: true },
+    text: { type: String, required: true },
   },
   { _id: false }
 );
@@ -74,6 +82,20 @@ const LessonSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    moduleId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    moduleTitle: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    moduleOrder: {
+      type: Number,
+      default: 1,
+    },
     glyph: {
       type: String,
       default: '</>',
@@ -90,6 +112,13 @@ const LessonSchema = new mongoose.Schema(
     },
     learningOutcomes: [{ type: String }],
     resources: [ResourceSchema],
+    transcript: {
+      text: {
+        type: String,
+        default: '',
+      },
+      segments: [TranscriptSegmentSchema],
+    },
     video: {
       title: {
         type: String,
@@ -128,6 +157,11 @@ const LessonSchema = new mongoose.Schema(
       markers: [VideoMarkerSchema],
       checkpoints: [CheckpointQuestionSchema],
     },
+    status: {
+      type: String,
+      enum: ['draft', 'published'],
+      default: 'published',
+    },
     isArchived: {
       type: Boolean,
       default: false,
@@ -144,5 +178,6 @@ const LessonSchema = new mongoose.Schema(
 
 LessonSchema.index({ courseId: 1, order: 1 });
 LessonSchema.index({ courseId: 1, isArchived: 1, order: 1 });
+LessonSchema.index({ courseId: 1, status: 1, isArchived: 1, order: 1, lessonId: 1 });
 
 module.exports = mongoose.model('Lesson', LessonSchema);

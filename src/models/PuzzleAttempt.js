@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { getDefaultCourseId } = require('../config/env');
 
 const QuestionReviewSchema = new mongoose.Schema(
   {
@@ -43,7 +44,7 @@ const PuzzleAttemptSchema = new mongoose.Schema(
     courseId: {
       type: String,
       required: true,
-      default: 'react-fundamentals',
+      default: getDefaultCourseId,
     },
     lessonId: {
       type: Number,
@@ -92,6 +93,7 @@ const PuzzleAttemptSchema = new mongoose.Schema(
 );
 
 PuzzleAttemptSchema.index({ userId: 1, createdAt: -1 });
+PuzzleAttemptSchema.index({ userId: 1, courseId: 1, status: 1 });
 PuzzleAttemptSchema.index({ userId: 1, courseId: 1, lessonId: 1, createdAt: -1 });
 PuzzleAttemptSchema.index({ userId: 1, courseId: 1, lessonId: 1, attempt: 1 }, { unique: true });
 PuzzleAttemptSchema.index(

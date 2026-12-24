@@ -31,6 +31,7 @@ function toCourseDto(courseDoc, activeTotalLessons) {
       typeof activeTotalLessons === 'number' ? activeTotalLessons : courseDoc.totalLessons || 0,
     category: courseDoc.category || 'Frontend Development',
     icon: courseDoc.icon || 'CodeXml',
+    status: courseDoc.status || 'published',
   };
 }
 
@@ -41,6 +42,23 @@ function toAdminCourseDto(courseDoc, activeTotalLessons) {
     archivedAt: courseDoc.archivedAt || null,
     createdAt: courseDoc.createdAt || null,
     updatedAt: courseDoc.updatedAt || null,
+  };
+}
+
+function toLessonSummaryDto(lessonDoc) {
+  return {
+    lessonId: lessonDoc.lessonId,
+    courseId: lessonDoc.courseId,
+    moduleId: lessonDoc.moduleId || '',
+    moduleTitle: lessonDoc.moduleTitle || '',
+    moduleOrder: lessonDoc.moduleOrder ?? 1,
+    title: lessonDoc.title,
+    level: lessonDoc.level,
+    minutes: lessonDoc.minutes,
+    order: lessonDoc.order,
+    glyph: lessonDoc.glyph || '</>',
+    tone: lessonDoc.tone || 'primary',
+    status: lessonDoc.status || 'published',
   };
 }
 
@@ -97,21 +115,38 @@ function buildLessonBaseDto(lessonDoc, { includeSecrets = false } = {}) {
     };
   }
 
+  const transcript = lessonDoc.transcript
+    ? {
+        text: lessonDoc.transcript.text || '',
+        segments: Array.isArray(lessonDoc.transcript.segments)
+          ? lessonDoc.transcript.segments.map((seg) => ({
+              sec: seg.sec,
+              text: seg.text,
+            }))
+          : [],
+      }
+    : undefined;
+
   return {
     lessonId: lessonDoc.lessonId,
     courseId: lessonDoc.courseId,
+    moduleId: lessonDoc.moduleId || '',
+    moduleTitle: lessonDoc.moduleTitle || '',
+    moduleOrder: lessonDoc.moduleOrder ?? 1,
     title: lessonDoc.title,
     level: lessonDoc.level,
     minutes: lessonDoc.minutes,
     order: lessonDoc.order,
     glyph: lessonDoc.glyph || '</>',
     tone: lessonDoc.tone || 'primary',
+    status: lessonDoc.status || 'published',
     sections,
     keyTakeaway: lessonDoc.keyTakeaway || '',
     learningOutcomes: Array.isArray(lessonDoc.learningOutcomes)
       ? [...lessonDoc.learningOutcomes]
       : [],
     resources,
+    ...(transcript ? { transcript } : {}),
     video,
   };
 }
@@ -225,11 +260,40 @@ function toProgressDto({ progress, courseId, defaultWeek, insight, progressLesso
   };
 }
 
+function toAttemptReviewDto(attemptDoc, courseDoc, lessonDoc) {
+  return {
+    attemptId: String(attemptDoc._id),
+    courseId: attemptDoc.courseId,
+    courseTitle: courseDoc?.title || attemptDoc.courseId,
+    lessonId: attemptDoc.lessonId,
+    lessonTitle: lessonDoc?.title || `Lesson ${attemptDoc.lessonId}`,
+    attempt: attemptDoc.attempt,
+    score: attemptDoc.score,
+    total: attemptDoc.total,
+    passed: Boolean(attemptDoc.passed),
+    xpAwarded: attemptDoc.xpAwarded || 0,
+    missedTopics: Array.isArray(attemptDoc.missedTopics) ? [...attemptDoc.missedTopics] : [],
+    results: Array.isArray(attemptDoc.results)
+      ? attemptDoc.results.map((item) => ({
+          puzzleId: item.puzzleId,
+          topic: item.topic || '',
+          userAnswer: item.userAnswer || '',
+          correctAnswer: item.correctAnswer || '',
+          explanation: item.explanation || '',
+          isCorrect: Boolean(item.isCorrect),
+        }))
+      : [],
+    archived: Boolean(courseDoc?.isArchived || lessonDoc?.isArchived),
+    createdAt: attemptDoc.createdAt || null,
+  };
+}
+
 module.exports = {
   parsePagination,
   formatPaginatedResponse,
   toCourseDto,
   toAdminCourseDto,
+  toLessonSummaryDto,
   toLessonDto,
   toAdminLessonDto,
   toLessonMutationDto,
@@ -237,4 +301,5 @@ module.exports = {
   toAdminPuzzleDto,
   toPuzzleMutationDto,
   toProgressDto,
+  toAttemptReviewDto,
 };

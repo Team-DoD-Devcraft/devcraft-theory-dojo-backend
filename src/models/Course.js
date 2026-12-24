@@ -36,6 +36,11 @@ const CourseSchema = new mongoose.Schema(
       default: 'CodeXml',
       trim: true,
     },
+    status: {
+      type: String,
+      enum: ['draft', 'published'],
+      default: 'published',
+    },
     isArchived: {
       type: Boolean,
       default: false,
@@ -50,5 +55,7 @@ const CourseSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+CourseSchema.index({ isArchived: 1, status: 1, createdAt: 1 });
 
 module.exports = mongoose.model('Course', CourseSchema);

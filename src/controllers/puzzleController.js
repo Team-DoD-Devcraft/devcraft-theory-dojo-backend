@@ -5,6 +5,8 @@ const PuzzleAttempt = require('../models/PuzzleAttempt');
 const { allocateNextId, markArchiveFeatureActive } = require('../models/Counter');
 const { parseIdempotencyKeyHeader } = require('../middleware/validate');
 const { gradePuzzleBatch } = require('../services/gradingService');
+const { asLean } = require('../utils/queryHelpers');
+const { getOrSetCatalogCache, invalidateCatalogCache } = require('../utils/catalogCache');
 const {
   getOrCreateProgress,
   finalizePendingAttemptAtomically,
@@ -19,8 +21,8 @@ const {
 
 async function isParentHierarchyActive(courseId, lessonId) {
   const [courseActive, lessonActive] = await Promise.all([
-    Course.exists({ courseId, isArchived: { $ne: true } }),
-    Lesson.exists({ lessonId, courseId, isArchived: { $ne: true } }),
+    Course.exists({ courseId, isArchived: { $ne: true }, status: { $ne: 'draft' } }),
+    Lesson.exists({ lessonId, courseId, isArchived: { $ne: true }, status: { $ne: 'draft' } }),
   ]);
   return Boolean(courseActive && lessonActive);
 }
@@ -50,10 +52,32 @@ exports.getPuzzles = async (req, res, next) => {
     const { courseId, lessonId } = req.query;
     const { page, limit, skip } = parsePagination(req.query);
 
-    const courseFilter = { isArchived: { $ne: true } };
+    if (courseId && lessonId !== undefined) {
+      const numericLessonId = Number(lessonId);
+      const cacheKey = `puzzles:${courseId}:${numericLessonId}:${page}:${limit}`;
+      const payload = await getOrSetCatalogCache(cacheKey, async () => {
+        const filter = {
+          courseId,
+          lessonId: numericLessonId,
+          isArchived: { $ne: true },
+        };
+        const [parentActive, puzzles, total] = await Promise.all([
+          isParentHierarchyActive(courseId, numericLessonId),
+          asLean(Puzzle.find(filter).sort({ order: 1, puzzleId: 1 }).skip(skip).limit(limit)),
+          Puzzle.countDocuments(filter),
+        ]);
+        if (!parentActive) {
+          return formatPaginatedResponse([], page, limit, 0);
+        }
+        return formatPaginatedResponse(puzzles.map(toPuzzleDto), page, limit, total);
+      });
+      return res.status(200).json(payload);
+    }
+
+    const courseFilter = { isArchived: { $ne: true }, status: { $ne: 'draft' } };
     if (courseId) courseFilter.courseId = courseId;
 
-    const activeCourses = await Course.find(courseFilter).select('courseId');
+    const activeCourses = await asLean(Course.find(courseFilter).select('courseId'));
     const activeCourseIds = activeCourses.map((c) => c.courseId);
     if (activeCourseIds.length === 0) {
       return res.status(200).json(formatPaginatedResponse([], page, limit, 0));
@@ -62,12 +86,13 @@ exports.getPuzzles = async (req, res, next) => {
     const lessonFilter = {
       courseId: { $in: activeCourseIds },
       isArchived: { $ne: true },
+      status: { $ne: 'draft' },
     };
     if (lessonId !== undefined) {
       lessonFilter.lessonId = Number(lessonId);
     }
 
-    const activeLessons = await Lesson.find(lessonFilter).select('courseId lessonId');
+    const activeLessons = await asLean(Lesson.find(lessonFilter).select('courseId lessonId'));
     if (activeLessons.length === 0) {
       return res.status(200).json(formatPaginatedResponse([], page, limit, 0));
     }
@@ -82,7 +107,7 @@ exports.getPuzzles = async (req, res, next) => {
     };
 
     const [puzzles, total] = await Promise.all([
-      Puzzle.find(filter).sort({ order: 1, puzzleId: 1 }).skip(skip).limit(limit),
+      asLean(Puzzle.find(filter).sort({ order: 1, puzzleId: 1 }).skip(skip).limit(limit)),
       Puzzle.countDocuments(filter),
     ]);
     const data = puzzles.map(toPuzzleDto);
@@ -124,10 +149,12 @@ exports.getAdminPuzzles = async (req, res, next) => {
 exports.getPuzzleById = async (req, res, next) => {
   try {
     const puzzleId = Number(req.params.puzzleId);
-    const puzzle = await Puzzle.findOne({
-      puzzleId,
-      isArchived: { $ne: true },
-    });
+    const puzzle = await asLean(
+      Puzzle.findOne({
+        puzzleId,
+        isArchived: { $ne: true },
+      })
+    );
     if (!puzzle || !(await isParentHierarchyActive(puzzle.courseId, puzzle.lessonId))) {
       return res.status(404).json({ success: false, message: 'Puzzle not found' });
     }
@@ -184,6 +211,7 @@ exports.createPuzzle = async (req, res, next) => {
     payload.puzzleId = await allocateNextId('puzzleId', highestPuzzle?.puzzleId || 0);
 
     const puzzle = await Puzzle.create(payload);
+    invalidateCatalogCache();
 
     return res.status(201).json({
       success: true,
@@ -212,6 +240,7 @@ exports.updatePuzzle = async (req, res, next) => {
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Puzzle not found' });
     }
+    invalidateCatalogCache();
 
     return res.status(200).json({
       success: true,
@@ -239,6 +268,7 @@ exports.archivePuzzle = async (req, res, next) => {
       puzzle.archivedAt = new Date();
       await puzzle.save();
     }
+    invalidateCatalogCache();
 
     return res.status(200).json({
       success: true,
@@ -264,6 +294,7 @@ exports.restorePuzzle = async (req, res, next) => {
       puzzle.archivedAt = null;
       await puzzle.save();
     }
+    invalidateCatalogCache();
 
     return res.status(200).json({
       success: true,

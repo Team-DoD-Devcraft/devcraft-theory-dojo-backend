@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { getDefaultCourseId } = require('../config/env');
 
 const WeekActivitySchema = new mongoose.Schema(
   {
@@ -24,7 +25,7 @@ const ProgressSchema = new mongoose.Schema(
     courseId: {
       type: String,
       required: true,
-      default: 'react-fundamentals',
+      default: getDefaultCourseId,
     },
     completedLessons: [
       {
