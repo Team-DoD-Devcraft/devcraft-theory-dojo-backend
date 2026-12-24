@@ -23,7 +23,7 @@ async function requireAuth(req, res, next) {
     }
     throw err;
   }
-  if (!decoded || !decoded.email) {
+  if (!decoded) {
     return res.status(401).json({
       success: false,
       message: 'Invalid or expired authentication token.',
@@ -49,16 +49,20 @@ async function requireAuth(req, res, next) {
     });
   }
 
-  const cleanEmail = String(decoded.email).trim().toLowerCase();
+  const cleanEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
   const permissions = Array.isArray(decoded.permissions)
     ? decoded.permissions.map((perm) => String(perm).trim()).filter(Boolean)
     : [];
+  const tokenRole =
+    decoded.role ||
+    (Array.isArray(decoded.roles) && decoded.roles.length > 0 ? decoded.roles[0] : '') ||
+    'learner';
 
   req.user = {
     userId: stableUserId,
     email: cleanEmail,
     name: decoded.name || 'Learner',
-    role: decoded.role || 'learner',
+    role: tokenRole,
     permissions,
   };
   return next();
